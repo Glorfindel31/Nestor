@@ -29,6 +29,9 @@ pub struct ShapeRow {
     pub no_hole_nesting: bool,
     /// "As many as fit" - see dto::PartDto::filler. qty is ignored while set.
     pub filler: bool,
+    /// Price of one sheet (Sheet rows only). 0 = unpriced. The currency is a
+    /// display label in Settings; this number is never converted.
+    pub price: f64,
     pub selected: bool,
     /// Cached shoelace area. Recomputed never - the geometry is immutable
     /// once imported, and the DOMINANT indicator re-reads this on every
@@ -65,6 +68,7 @@ impl ShapeRow {
             mirror: MirrorRule::Job,
             no_hole_nesting: false,
             filler: false,
+            price: 0.0,
             selected: false,
             area,
             from_store: None,

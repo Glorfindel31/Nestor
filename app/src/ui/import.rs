@@ -178,6 +178,7 @@ pub fn save_project(app: &mut App) {
                 mirror: row.mirror.as_option(),
                 no_hole_nesting: row.no_hole_nesting,
                 filler: row.filler,
+                price: row.price,
             })
             .collect(),
     };

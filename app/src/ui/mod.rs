@@ -791,6 +791,7 @@ impl App {
                         row.mirror = state::MirrorRule::from_option(shape.mirror);
                         row.no_hole_nesting = shape.no_hole_nesting;
                         row.filler = shape.filler;
+                        row.price = shape.price;
                         row.source = shape.source;
                     }
                     let msg = self.tv("project_opened", &[("n", &self.shapes.len().to_string())]);

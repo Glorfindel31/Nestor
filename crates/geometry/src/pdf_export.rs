@@ -85,6 +85,8 @@ pub struct ReportPart {
     pub quantity: usize,
     /// How many of them the result actually placed.
     pub nested: usize,
+    /// What all `nested` copies cost together. 0 everywhere = no Cost section.
+    pub cost: f64,
     /// The piece itself, holes included, at its original orientation.
     pub shape: LayeredPolygon,
 }
@@ -106,6 +108,8 @@ pub struct ReportMeta {
     pub parts: Vec<ReportPart>,
     /// Advisory lines printed in their own "Warnings" section after Remnant Info, only when non-empty (the hold-down roller check). Empty = the report is unchanged.
     pub warnings: Vec<String>,
+    /// Printed in the Cost section's headings. A label only, never converted.
+    pub currency: String,
 }
 
 pub fn export_report(layouts: &[SheetLayout], meta: &ReportMeta) -> Vec<u8> {
@@ -323,6 +327,9 @@ const PART_THUMB_X: f64 = 259.8;
 const PART_COLS: [f64; 8] = [303.3, 347.3, 393.8, 452.3, 532.3, 594.1, 663.3, 759.6];
 const PART_HEADS: [&str; 8] = ["Total", "Nested", "Left", "Width [mm]", "Height [mm]", "CtrQty", "Area [m²]", "Length [m]"];
 
+const COST_NAME_X: f64 = PART_NAME_X;
+const COST_COLS: [f64; 3] = [420.0, 580.0, 740.0];
+
 const SHEET_NAME_X: f64 = 58.4;
 const SHEET_COLS: [f64; 7] = [172.2, 269.1, 369.0, 470.8, 570.6, 673.5, 771.8];
 const SHEET_HEADS: [&str; 7] = ["Duplicate", "MatName", "Width [mm]", "Height [mm]", "CtrQty", "Util [%]", "Length [m]"];
@@ -451,6 +458,44 @@ fn summary_pages(
         bold_totals: true,
     };
     y = sheet_table.draw_paged(&mut pages, &mut out, y, 0.0);
+
+    // --- Cost ---
+    // Only when some part carries a cost; a job without prices keeps the old layout.
+    if meta.parts.iter().any(|p| p.cost > 0.0) {
+        y = section(&mut pages, &mut out, y, "Cost");
+        let cur = if meta.currency.trim().is_empty() { String::new() } else { format!(" [{}]", meta.currency.trim()) };
+        let cost_rows: Vec<Row> = meta
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let unit = if part.nested > 0 { part.cost / part.nested as f64 } else { 0.0 };
+                let cells = vec![
+                    Cell::Left(COST_NAME_X, format!("{}  {}", i + 1, part.name)),
+                    Cell::Centre(COST_COLS[0], part.nested.to_string()),
+                    Cell::Centre(COST_COLS[1], format!("{unit:.2}")),
+                    Cell::Centre(COST_COLS[2], format!("{:.2}", part.cost)),
+                ];
+                (cells, None)
+            })
+            .collect();
+        let nested_total: usize = meta.parts.iter().map(|p| p.nested).sum();
+        let cost_total: f64 = meta.parts.iter().map(|p| p.cost).sum();
+        let cost_table = Table {
+            left: TABLE_L,
+            right: TABLE_R,
+            header: vec![
+                Cell::Left(COST_NAME_X, "Name".into()),
+                Cell::Centre(COST_COLS[0], "Nested".into()),
+                Cell::Centre(COST_COLS[1], format!("Unit{cur}")),
+                Cell::Centre(COST_COLS[2], format!("Total{cur}")),
+            ],
+            rows: cost_rows,
+            totals: vec![Cell::Centre(COST_COLS[0], nested_total.to_string()), Cell::Centre(COST_COLS[2], format!("Total:{cost_total:.2}"))],
+            bold_totals: true,
+        };
+        y = cost_table.draw_paged(&mut pages, &mut out, y, 0.0);
+    }
 
     // --- Remnant Info ---
     let remnants = remnant_rows(layouts, groups, meta.spacing);
@@ -877,6 +922,10 @@ fn pdf_string(value: &str) -> String {
             // heads its area columns `[m²]` with it - so emit it by its octal
             // code rather than dropping it into the `?` bucket below.
             '²' => "\\262".to_string(),
+            // Currency signs, by their WinAnsi codes, for the Cost section's header.
+            '€' => "\\200".to_string(),
+            '£' => "\\243".to_string(),
+            '¥' => "\\245".to_string(),
             c if c.is_ascii_graphic() || c == ' ' => c.to_string(),
             _ => "?".to_string(),
         })
@@ -1085,8 +1134,9 @@ mod tests {
             title: "nestresult".into(),
             generated: "2026-01-01 09:00".into(),
             spacing: 2.0,
-            parts: vec![ReportPart { name: "widget".into(), quantity: 4, nested: 3, shape: square(10.0) }],
+            parts: vec![ReportPart { name: "widget".into(), quantity: 4, nested: 3, cost: 0.0, shape: square(10.0) }],
             warnings: Vec::new(),
+            currency: String::new(),
         }
     }
 
@@ -1097,6 +1147,26 @@ mod tests {
         assert!(text.contains("Warnings") && text.contains("part 3 is shorter than the roller gap"));
         let text = String::from_utf8(export_report(&[layout(2)], &meta())).expect("ASCII only");
         assert!(!text.contains("Warnings") && !text.contains("roller"));
+    }
+
+    #[test]
+    fn the_cost_section_appears_only_when_a_part_has_a_cost() {
+        let text = String::from_utf8(export_report(&[layout(2)], &meta())).expect("ASCII only");
+        assert!(!text.contains("(Cost) Tj"), "no part has a cost, so no Cost section");
+
+        let mut priced = meta();
+        priced.parts[0].cost = 30.0;
+        priced.currency = "VND".into();
+        let text = String::from_utf8(export_report(&[layout(2)], &priced)).expect("ASCII only");
+        assert!(text.contains("(Cost) Tj"));
+        assert!(text.contains("(Total [VND]) Tj"));
+        assert!(text.contains("(10.00) Tj"), "unit price = 30 / 3 nested");
+        assert!(text.contains("(Total:30.00) Tj"));
+    }
+
+    #[test]
+    fn euro_is_written_as_its_winansi_code() {
+        assert_eq!(pdf_string("€"), "\\200");
     }
 
     #[test]
@@ -1160,7 +1230,7 @@ mod tests {
     #[test]
     fn the_part_list_prints_ordered_nested_and_left_with_the_measured_columns() {
         let mut meta = meta();
-        meta.parts = vec![ReportPart { name: "bracket".into(), quantity: 50, nested: 47, shape: square(404.0) }];
+        meta.parts = vec![ReportPart { name: "bracket".into(), quantity: 50, nested: 47, cost: 0.0, shape: square(404.0) }];
         let text = String::from_utf8(export_report(&[layout(2)], &meta)).expect("ASCII only");
         assert!(text.contains("bracket"));
         assert!(text.contains("(404.00) Tj"), "size in mm, measured off the shape");
@@ -1202,7 +1272,7 @@ mod tests {
     fn long_summary(parts: usize, sheets: usize) -> Vec<String> {
         let mut meta = meta();
         meta.parts = (0..parts)
-            .map(|i| ReportPart { name: format!("part-{i}"), quantity: 2, nested: 1, shape: square(10.0) })
+            .map(|i| ReportPart { name: format!("part-{i}"), quantity: 2, nested: 1, cost: 0.0, shape: square(10.0) })
             .collect();
         let layouts: Vec<SheetLayout> = (0..sheets).map(|i| layout(i % 5 + 1)).collect();
         let stats: Vec<SheetStats> = layouts.iter().map(sheet_stats).collect();
@@ -1268,7 +1338,7 @@ mod tests {
     #[test]
     fn a_job_with_more_rows_than_fit_spills_onto_another_summary_page() {
         let mut meta = meta();
-        meta.parts = (0..60).map(|i| ReportPart { name: format!("part-{i}"), quantity: 1, nested: 1, shape: square(1.0) }).collect();
+        meta.parts = (0..60).map(|i| ReportPart { name: format!("part-{i}"), quantity: 1, nested: 1, cost: 0.0, shape: square(1.0) }).collect();
         let layouts: Vec<SheetLayout> = (0..40).map(|i| layout(i % 5 + 1)).collect();
         let stats: Vec<SheetStats> = layouts.iter().map(sheet_stats).collect();
         let groups = nest_groups(&layouts);
@@ -1286,8 +1356,8 @@ mod tests {
         let mut meta = meta();
         let tall = LayeredPolygon { points: vec![Point::new(0.0, 0.0), Point::new(4.0, 0.0), Point::new(4.0, 25.0), Point::new(0.0, 25.0)], ..square(1.0) };
         meta.parts = vec![
-            ReportPart { name: "square".into(), quantity: 1, nested: 1, shape: square(10.0) },
-            ReportPart { name: "strip".into(), quantity: 1, nested: 1, shape: tall.clone() },
+            ReportPart { name: "square".into(), quantity: 1, nested: 1, cost: 0.0, shape: square(10.0) },
+            ReportPart { name: "strip".into(), quantity: 1, nested: 1, cost: 0.0, shape: tall.clone() },
         ];
         assert_eq!(match_part(&meta, &square(10.0)), Some(0));
         assert_eq!(match_part(&meta, &tall), Some(1), "same 100mm2 area, different cut length");

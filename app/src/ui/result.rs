@@ -1095,6 +1095,7 @@ fn do_export(app: &mut App, format: ExportFormat) {
         parts: report_part_list(app),
         title: None,
         warnings: roller_warnings(app),
+        currency: app.prefs.currency.clone(),
     });
 
     app.export_status.ok(app.t("export_status_running"));
@@ -1142,28 +1143,73 @@ fn report_part_list(app: &App) -> Vec<ReportPartDto> {
         block_end.push(running);
     }
 
+    // Expanded sheet list, as `build_request` hands it to the engine: each Sheet
+    // row repeated `qty` times, so `placement.sheet_index` indexes into it.
+    let sheet_prices: Vec<f64> = app.shapes.iter().filter(|s| s.role == super::state::Role::Sheet && s.qty > 0).flat_map(|s| std::iter::repeat(s.price).take(s.qty)).collect();
+
     let mut nested = vec![0usize; rows.len()];
+    let mut per_sheet: Vec<(usize, Vec<usize>)> = Vec::new();
     if let Some(snap) = &app.snapshot {
         for placement in &snap.placements {
+            let mut here = Vec::with_capacity(placement.parts.len());
             for part in &placement.parts {
                 let id = nesting::fill::template_of(part.id & !nesting::dispatch::MIRROR_ID_BIT);
                 let at = block_end.partition_point(|&end| end <= id);
                 if let Some(count) = nested.get_mut(at) {
                     *count += 1;
+                    here.push(at);
                 }
             }
+            per_sheet.push((placement.sheet_index, here));
         }
     }
 
+    let areas: Vec<f64> = rows.iter().map(|r| r.area).collect();
+    let costs = allocate_costs(&sheet_prices, &per_sheet, &areas);
+
     rows.iter()
         .enumerate()
-        .map(|(i, s)| ReportPartDto { name: format!("{}-{}", s.file, i + 1), quantity: if s.filler { nested[i] } else { s.qty }, nested: nested[i], polygon: s.poly.clone() })
+        .map(|(i, s)| ReportPartDto { name: format!("{}-{}", s.file, i + 1), quantity: if s.filler { nested[i] } else { s.qty }, nested: nested[i], cost: costs[i], polygon: s.poly.clone() })
         .collect()
+}
+
+/// Each placed sheet's price is split among the parts on it by area. The total
+/// area is the parts' own, so the sheet's waste is paid for by its parts.
+/// `placements` is `(sheet_index, row indices)`; a repeated row counts twice.
+fn allocate_costs(sheet_prices: &[f64], placements: &[(usize, Vec<usize>)], areas: &[f64]) -> Vec<f64> {
+    let mut cost = vec![0.0; areas.len()];
+    for (sheet_index, rows) in placements {
+        let price = sheet_prices.get(*sheet_index).copied().unwrap_or(0.0);
+        if price <= 0.0 {
+            continue;
+        }
+        let total: f64 = rows.iter().map(|&r| areas[r]).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        for &r in rows {
+            cost[r] += price * areas[r] / total;
+        }
+    }
+    cost
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_price_is_shared_by_area_waste_included() {
+        let prices = [100.0, 0.0, 50.0];
+        let areas = [60.0, 20.0];
+        let costs = allocate_costs(&prices, &[(0, vec![0, 1]), (1, vec![0]), (2, vec![1, 1])], &areas);
+        assert!((costs[0] - 75.0).abs() < 1e-9, "row0 {}", costs[0]);
+        assert!((costs[1] - 75.0).abs() < 1e-9, "row1 {}", costs[1]);
+        assert!((costs.iter().sum::<f64>() - 150.0).abs() < 1e-9);
+        // A sheet index past the price list contributes nothing.
+        let none = allocate_costs(&prices, &[(9, vec![0, 1])], &areas);
+        assert_eq!(none, vec![0.0, 0.0]);
+    }
 
     /// The user asked for exactly this shape, and it is load-bearing: a fixed
     /// default silently overwrote the previous export. Saved jobs share the

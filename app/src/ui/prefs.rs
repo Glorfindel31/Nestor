@@ -61,6 +61,10 @@ pub struct Prefs {
 
     /// Whether the rollers run along X (true) or along Y (false) of the sheet.
     pub roller_along_x: bool,
+
+    /// Currency label printed beside prices in the PDF report. A label only:
+    /// switching it never changes a number.
+    pub currency: String,
 }
 
 impl Default for Prefs {
@@ -76,6 +80,7 @@ impl Default for Prefs {
             rollers_on: false,
             roller_gap: 200.0,
             roller_along_x: true,
+            currency: String::new(),
         }
     }
 }

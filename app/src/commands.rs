@@ -1110,6 +1110,7 @@ pub fn export_report(path: &str, request: ReportRequest) -> Result<(), String> {
         generated: chrono::Local::now().format("%b %d, %Y %I:%M %p").to_string(),
         spacing: config.spacing,
         warnings: request.warnings.clone(),
+        currency: request.currency.clone(),
         parts: request
             .parts
             .iter()
@@ -1117,6 +1118,7 @@ pub fn export_report(path: &str, request: ReportRequest) -> Result<(), String> {
                 name: p.name.clone(),
                 quantity: p.quantity,
                 nested: p.nested,
+                cost: p.cost,
                 shape: p.polygon.clone().into(),
             })
             .collect(),
@@ -1837,7 +1839,7 @@ mod tests {
                 allowed_rotations: Some(vec![0.0, 180.0]),
                 mirror: Some(false),
                 no_hole_nesting: true,
-                filler: false,
+                filler: false, price: 0.0,
             }],
         };
 
@@ -1865,7 +1867,7 @@ mod tests {
             allowed_rotations: None,
             mirror: None,
             no_hole_nesting: false,
-            filler: false,
+            filler: false, price: 0.0,
         };
 
         let (shapes, warnings) = resolve_project(crate::dto::ProjectFile { version: 1, config: config(1), shapes: vec![shape(Some(square_dto(9.0)))] });
@@ -1912,7 +1914,7 @@ mod tests {
                 allowed_rotations: None,
                 mirror: None,
                 no_hole_nesting: false,
-                filler: false,
+                filler: false, price: 0.0,
             }],
         };
 
@@ -1951,7 +1953,7 @@ mod tests {
                 allowed_rotations: None,
                 mirror: None,
                 no_hole_nesting: false,
-                filler: false,
+                filler: false, price: 0.0,
             }],
         };
         save_project(&path.to_string_lossy(), &project).expect("should write");
@@ -4069,9 +4071,10 @@ mod tests {
                 tabs: vec![],
             },
             config: config(1),
-            parts: vec![ReportPartDto { name: "bracket".into(), quantity: 2, nested: 2, polygon: square_dto(10.0) }],
+            parts: vec![ReportPartDto { name: "bracket".into(), quantity: 2, nested: 2, cost: 30.0, polygon: square_dto(10.0) }],
             title: Some("Job 42".into()),
             warnings: Vec::new(),
+            currency: "VND".into(),
         };
         export_report(path.to_str().unwrap(), request).expect("writes a report");
 
@@ -4086,6 +4089,7 @@ mod tests {
         assert!(text.contains("(2.00) Tj"), "the sheet's utilisation column, in:
 {text}");
         assert!(text.contains("(2) Tj"), "ordered and nested counts");
+        assert!(text.contains("(Total [VND]) Tj") && text.contains("(15.00) Tj"), "cost and currency reach the PDF: 30 over 2 nested");
         std::fs::remove_file(&path).ok();
     }
 
@@ -4106,6 +4110,7 @@ mod tests {
             parts: Vec::new(),
             title: None,
             warnings: Vec::new(),
+            currency: String::new(),
         };
         // Same "placement references unknown part id" guard build_export_layouts
         // already enforces for DXF/SVG - the report reuses it verbatim.

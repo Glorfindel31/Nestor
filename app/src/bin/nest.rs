@@ -307,6 +307,7 @@ fn run() -> Result<bool, String> {
                     parts: report_parts(&opts, &response, &labels, &quantities),
                     title: None,
                     warnings: Vec::new(),
+                    currency: String::new(),
                 },
             )?,
             other => return Err(format!("--out: don't know how to write '{}'", other.unwrap_or("a file with no extension"))),
@@ -368,6 +369,7 @@ fn report_parts(opts: &Options, response: &rustynesting::dto::RunNestResponse, l
                 name: labels.get(i).cloned().unwrap_or_else(|| format!("part{}", i + 1)),
                 quantity,
                 nested: nested[i],
+                cost: 0.0,
                 polygon: polygon.clone(),
             });
         }

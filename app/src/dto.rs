@@ -1053,6 +1053,10 @@ pub struct ReportPartDto {
     /// answer this. See `ui::result::report_part_list`.
     #[serde(default)]
     pub nested: usize,
+    /// What this row's placed copies cost together: each used sheet's price
+    /// shared among its parts by area, waste included. 0 = no prices set.
+    #[serde(default)]
+    pub cost: f64,
     /// The piece itself, holes included. Size, area, contour count and cut
     /// length are all measured off this by the report rather than sent, so
     /// they cannot disagree with the shape it draws.
@@ -1077,6 +1081,9 @@ pub struct ReportRequest {
     /// the hold-down roller warnings. Empty means the report is unchanged.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// A label only (Settings) - numbers are never converted.
+    #[serde(default)]
+    pub currency: String,
 }
 
 /// Payload for the `"nest-run-start"` event - fired once right before each
@@ -1305,6 +1312,9 @@ pub struct ProjectShape {
     pub no_hole_nesting: bool,
     #[serde(default)]
     pub filler: bool,
+    /// Price of one sheet, for a Sheet row. 0 = unpriced.
+    #[serde(default)]
+    pub price: f64,
 }
 
 /// A saved job: the settings, and what was in the shapes table.
