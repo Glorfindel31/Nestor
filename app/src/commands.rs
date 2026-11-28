@@ -34,18 +34,15 @@ use crate::dto::{
     PlacedPartDto, PointDto, PolygonDto, RepackSheetRequest, RepackSheetResponse, RunNestRequest, RunNestResponse, RunScales, SheetPlacementDto,
 };
 
-/// Shared per-process nest-run state, managed Tauri state
-/// (`app.manage(NestCancelFlag::default())` in `main.rs`). Both fields are
-/// `Arc`s so `run_nest_command` can clone them into the `spawn_blocking`
-/// closure that actually runs the GA loop, while `cancel_nest_command` sets
-/// `cancel` through the same `State` handle from a separate, concurrent IPC
-/// call.
+/// Nest-run state shared between the UI thread and the job thread: `worker.rs`
+/// clones its `Arc`s into the thread that runs the GA loop, while the UI's
+/// cancel button sets `cancel` through the same handle.
 ///
 /// `running` makes "only one nest at a time" a backend-enforced guarantee
-/// instead of trusting the frontend to keep the RUN button disabled: without
-/// it, two overlapping `run_nest_command` calls would share one `cancel`
-/// flag with no way to tell them apart, and the second call's start-of-run
-/// reset could silently swallow a stop meant for the first.
+/// instead of trusting the UI to keep the RUN button disabled: without it,
+/// two overlapping runs would share one `cancel` flag with no way to tell
+/// them apart, and the second run's start-of-run reset could silently
+/// swallow a stop meant for the first.
 #[derive(Default)]
 pub struct NestCancelFlag {
     cancel: Arc<AtomicBool>,
@@ -232,7 +229,7 @@ fn normalise_orientation(tree: Vec<geometry::dxf_import::LayeredPolygon>) -> Vec
 
 /// Reads a DXF file from disk and returns its closed profiles as a
 /// parent/hole tree (`geometry::dxf_import::build_polygon_tree`) - the
-/// frontend is expected to turn these into `PartDto`s (assigning quantities)
+/// UI is expected to turn these into `PartDto`s (assigning quantities)
 /// for a later `run_nest` call, or into sheets directly.
 ///
 /// `TEXT`/`MTEXT` entities (part labels, engraved numbers, etc.) have no
@@ -263,14 +260,14 @@ pub fn import_dxf(path: &str, curve_tolerance: f64) -> Result<Vec<PolygonDto>, S
 
 /// Reads an SVG file from disk and returns its closed profiles as a
 /// parent/hole tree, in exactly the same `PolygonDto` shape `import_dxf`
-/// returns - the frontend treats the two import paths identically past this
+/// returns - the UI treats the two import paths identically past this
 /// point. DXF stays the primary/first-class import path (raw file units, no
 /// conversion at all); SVG import additionally resolves the file's
 /// coordinate system into millimeters and rejects imperial units outright -
 /// see `geometry::svg_import`'s module doc for exactly which units convert
 /// and which don't.
 ///
-/// `unit_override` (`"mm"`/`"cm"`/`"m"`/`"px"`) is what the frontend's
+/// `unit_override` (`"mm"`/`"cm"`/`"m"`/`"px"`) is what the UI's
 /// per-import unit-picker dialog sends - a real SVG's `width`/`height`
 /// often isn't a trustworthy physical size (many design tools export
 /// unitless/arbitrary user units), so the UI asks the user to confirm or
@@ -448,7 +445,7 @@ pub fn plan_tabs(request: TabRequest) -> Vec<TabDto> {
 
 /// Writes the given nest result back out to a DXF file at `path` - new
 /// scope, not a port (the original app never wrote DXF locally at all).
-/// Takes exactly what the frontend already has after a `run_nest_command`
+/// Takes exactly what the UI already has after a `run_nest_with_progress`
 /// call (`request.sheets` for the *true*, unpadded geometry - export never
 /// uses the internally padded shapes `run_nest` builds - `response.
 /// parts_by_id`, and that same call's `response.placements`) rather than
@@ -541,7 +538,7 @@ pub fn repack_sheet(request: RepackSheetRequest) -> Result<RepackSheetResponse, 
     // (`std::slice::from_ref(&sheet)`) - `recompute_totals` indexes its
     // `sheets` argument by `entry.sheet_index`, so `current`/`repacked` must
     // carry index 0 for every call below, not the real (possibly large)
-    // sheet index the frontend sent. The real index is restored onto the
+    // sheet index the UI sent. The real index is restored onto the
     // response's `placement` right before returning - it's response
     // metadata, never an index into anything in this function.
     let real_sheet_index = request.placement.sheet_index;
@@ -591,7 +588,7 @@ pub fn repack_sheet(request: RepackSheetRequest) -> Result<RepackSheetResponse, 
     } else {
         None
     };
-    // Pinned parts, straight off the placement the frontend sent - lock state
+    // Pinned parts, straight off the placement the UI sent - lock state
     // rides on the placement model itself rather than as a separate list, so
     // it can't drift from the geometry it describes.
     let locked: Vec<usize> = request.placement.parts.iter().filter(|p| p.locked).map(|p| p.id).collect();
@@ -638,7 +635,7 @@ pub fn repack_sheet(request: RepackSheetRequest) -> Result<RepackSheetResponse, 
 /// expanded into individually-id'd physical copies first
 /// (`dto::expand_parts`), same as the original's `launchWorkers` building
 /// its GA seed population.
-// Only the tests below call this directly (the real `run_nest_command`
+// Only the tests below call this directly (the UI's nest path
 // uses `run_nest_with_progress` to get per-generation events) - gated to
 // test builds instead of carrying an unused production entry point.
 #[cfg(test)]
@@ -750,13 +747,12 @@ fn validate_nest_config(config: &NestConfigDto) -> Result<(), String> {
 /// plus which part moved and where to.
 ///
 /// Deliberately a round trip to the engine rather than a geometry check in
-/// the frontend: overlap has to be judged against the *padded* geometry the
+/// the UI: overlap has to be judged against the *padded* geometry the
 /// nest itself uses (margin/spacing), on the real polygon tree including
 /// holes, by the same `has_material_overlap`/`has_material_outside_sheet`
-/// pair that accepts or rejects an engine-placed candidate. A JS
-/// approximation would disagree with the engine at exactly the interesting
-/// moments, and would have to be rewritten again when the frontend becomes
-/// Rust.
+/// pair that accepts or rejects an engine-placed candidate. A second,
+/// UI-side approximation would disagree with the engine at exactly the
+/// interesting moments.
 pub fn validate_placement(request: ValidatePlacementRequest) -> Result<ValidatePlacementResponse, String> {
     validate_nest_config(&request.config)?;
     let margin = request.config.effective_margin();
@@ -1171,7 +1167,7 @@ fn prepare_nest_inputs(request: RunNestRequest) -> Result<PreparedNestInputs, St
         return Err(if fillers.is_empty() { "every part had quantity 0" } else { "filler parts need at least one part with a quantity to open a sheet" }.into());
     }
     // This is the authoritative id -> shape mapping `RunNestResponse::
-    // parts_by_id` carries out, so a later `export_dxf_command` call never
+    // parts_by_id` carries out, so a later `export_dxf` call never
     // has to re-derive it from a second, client-resent `parts` list (see
     // that DTO field's own doc comment).
     let parts_by_id_dto: HashMap<usize, PolygonDto> = true_parts_by_id.iter().map(|(&id, part)| (id, PolygonDto::from(part))).collect();
@@ -1193,7 +1189,7 @@ fn prepare_nest_inputs(request: RunNestRequest) -> Result<PreparedNestInputs, St
 
 /// Shared by `run_nest_with_progress` and `run_nest_live_preview` - both
 /// end up with a `Vec<nesting::placement::SheetPlacement>` to hand back to
-/// the frontend in the same `SheetPlacementDto` shape.
+/// the UI in the same `SheetPlacementDto` shape.
 fn to_placements_dto(placements: Vec<nesting::placement::SheetPlacement>) -> Vec<SheetPlacementDto> {
     placements
         .into_iter()
@@ -1250,10 +1246,10 @@ fn escalated_run_config(scales: RunScales, base_ga_config: &GaConfig, base_gener
 }
 
 /// Same as `run_nest`, but calls `on_progress(generation, total_generations,
-/// best_so_far)` after every completed generation - the hook the
-/// `run_nest_command` Tauri wrapper uses to `emit` a live "nest-progress"
-/// event per generation, so the UI can show what's happening instead of
-/// blocking silently until the whole run finishes. Plain `run_nest` (used by
+/// best_so_far)` after every completed generation - the hook
+/// `worker.rs` uses to report live progress per generation, so the UI can
+/// show what's happening instead of blocking silently until the whole run
+/// finishes. Plain `run_nest` (used by
 /// every test below and any caller that doesn't care) is just this with
 /// no-op hooks and a `should_cancel` that never fires.
 ///
@@ -1270,8 +1266,8 @@ fn escalated_run_config(scales: RunScales, base_ga_config: &GaConfig, base_gener
 /// entries stay uniquely labeled instead of colliding across runs.
 ///
 /// `should_cancel` is checked once per generation and once between runs
-/// (`run_nest_command` wires it to `NestCancelFlag`, set by
-/// `cancel_nest_command`); when it returns true the whole escalation stops
+/// (`worker.rs` wires it to `NestCancelFlag`, set by
+/// the UI's cancel button); when it returns true the whole escalation stops
 /// after whatever generation just finished and the response reports
 /// `cancelled: true` with the best result found so far across every attempt
 /// up to that point, rather than erroring - a user-requested stop is a
@@ -2441,7 +2437,7 @@ mod tests {
     /// `rotations`/`population_size`/`generations`, silently skipping the
     /// same margin/spacing/mutation_rate/curve_tolerance/dominant_threshold
     /// checks `run_nest` already applied - an unvalidated negative
-    /// margin/spacing/curve_tolerance from this specific IPC entry point
+    /// margin/spacing/curve_tolerance from this specific entry point
     /// could reach `geometry::clearance`/Clipper2 unchecked. Covers one bad
     /// value per field now shared via `validate_nest_config`.
     #[test]
@@ -2687,7 +2683,7 @@ mod tests {
     /// only "an improvement" relative to that *run's own* fresh-starting
     /// `None` baseline, not the actual best found across every run so far.
     /// A later run's early, genuinely-worse-than-an-earlier-run individual
-    /// could then show up in `RunNestResponse::history` (the frontend's
+    /// could then show up in `RunNestResponse::history` (the UI's
     /// "VIEW ATTEMPT" dropdown) looking like a legitimate later attempt.
     /// Forces the scenario directly: run 1 gets a generous budget (likely to
     /// find a good arrangement), run 2 gets a single, tiny generation/
@@ -3264,7 +3260,7 @@ mod tests {
     /// placement quality, not import behavior.
     #[test]
     // ponytail: `supernesting 20part 500x500.dxf` was never committed to this
-    // repo (only 17MM/FLAT*/hat-monotile* ever were) and isn't recoverable from
+    // repo (the other fixtures there were removed) and isn't recoverable from
     // git history, so this test cannot run on a clean checkout. Left in place,
     // ignored, rather than deleted - drop the file into `tests/fixtures/` and
     // remove the attribute to get it back.
@@ -3423,7 +3419,7 @@ mod tests {
     /// version of this same geometry that imports as 21 separate shapes.
     #[test]
     // ponytail: `supernesting 20part 500x500.dxf` was never committed to this
-    // repo (only 17MM/FLAT*/hat-monotile* ever were) and isn't recoverable from
+    // repo (the other fixtures there were removed) and isn't recoverable from
     // git history, so this test cannot run on a clean checkout. Left in place,
     // ignored, rather than deleted - drop the file into `tests/fixtures/` and
     // remove the attribute to get it back.

@@ -5,9 +5,7 @@
 //! `crate::worker` onto a background thread, because `update()` runs on the
 //! thread that pumps the window's event loop - a synchronous import of a big
 //! DXF, or a nest run of any real size, would freeze the window solid for
-//! its whole duration. This project already hit exactly that bug once under
-//! Tauri (see `docs/PORT_STATUS.md`'s Phase 6 row) and the hazard here is
-//! identical.
+//! its whole duration. See `crate::worker`.
 //!
 //! Layout: a header strip, then the three numbered steps of the actual job -
 //! 01 IMPORT, 02 ASSIGN ROLES, 03 RESULT - plus a floating RUN control, a
@@ -38,6 +36,8 @@ mod result;
 mod shapes;
 mod shell;
 mod state;
+#[cfg(test)]
+mod snap;
 mod theme;
 
 use std::collections::HashMap;
@@ -347,9 +347,11 @@ impl App {
         // preference across before any run can start.
         worker.live.store(prefs.live_view, std::sync::atomic::Ordering::Relaxed);
         worker.load_saved();
-        // Once per launch, on its own thread like everything else.
-        worker.check_update();
-
+        // Once per launch, on its own thread like everything else. Not from
+        // the headless snapshots, which must not hit the network.
+        if !cfg!(test) {
+            worker.check_update();
+        }
 
         let mut app = Self {
             help_open: !prefs.help_dismissed,
@@ -822,6 +824,7 @@ impl App {
                 self.update = Some(release);
             }
             Msg::Log(line) => self.console.log(console::Kind::Plain, line),
+            Msg::Error(line) => self.console.error(line),
         }
     }
 

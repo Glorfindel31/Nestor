@@ -217,8 +217,8 @@ fn spread_outside(hash: u32, reserved: &[(f32, f32)]) -> f32 {
 /// Draws a shape and, recursively, every nested child - holes and interior
 /// features on other layers. A DXF part is a tree, not just its outer
 /// boundary; drawing only `points` silently discards the layer identity this
-/// app exists to preserve end to end. (That was a real bug once: `FLAT.dxf`'s
-/// `drilling` layer rendered as nothing at all.)
+/// app exists to preserve end to end. (A real bug once: a `drilling` layer
+/// rendered as nothing at all.)
 ///
 /// Children share their parent's rigid transform, so one `map` closure
 /// serves the whole tree. `override_color`, when given, replaces

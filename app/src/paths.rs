@@ -24,6 +24,9 @@ use std::path::PathBuf;
 const IDENTIFIER: &str = "net.deepnest.rust";
 
 fn dir_from(base: Option<PathBuf>, what: &str, sub: Option<&str>) -> Result<PathBuf, String> {
+    // Lets the headless UI snapshots (`ui::snap`) run without reading or
+    // overwriting a real user's config.
+    let base = std::env::var_os("NESTOR_HOME").map(PathBuf::from).or(base);
     let mut dir = base.ok_or_else(|| format!("this system has no {what} directory"))?;
     dir.push(IDENTIFIER);
     if let Some(sub) = sub {

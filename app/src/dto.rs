@@ -102,7 +102,7 @@ impl From<TextDto> for TextAnnotation {
 
 /// A polygon plus its holes, matching `geometry::dxf_import::LayeredPolygon`
 /// field-for-field. Deserializable (a `run_nest` request builds these from
-/// whatever the frontend already has) and serializable (`import_dxf`'s
+/// whatever the UI already has) and serializable (`import_dxf`'s
 /// response is these).
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct PolygonDto {
@@ -178,7 +178,7 @@ impl From<PolygonDto> for LayeredPolygon {
     }
 }
 
-/// One part definition from the frontend: a shape plus how many copies to
+/// One part definition from the UI: a shape plus how many copies to
 /// nest. Expanded into individually-id'd `NestPart`s by `expand_parts`
 /// below - `nesting::dispatch`'s `parts_by_id: HashMap<usize, _>` needs one
 /// entry per physical copy, not per shape (matches the original's
@@ -687,11 +687,10 @@ pub struct RunNestRequest {
     pub config: NestConfigDto,
 }
 
-// Deserialize too (not just Serialize): run_nest_command returns these to
-// the frontend, but export_dxf_command needs to accept the very same
-// placements back - the frontend already has them from the run_nest
-// response and shouldn't need the engine to recompute anything just to
-// export what it already showed on screen.
+// Deserialize too (not just Serialize): `run_nest_with_progress` returns these
+// to the UI, and `export_dxf`/`export_svg` accept the very same placements
+// back - the UI already has them and shouldn't need the engine to recompute
+// anything just to export what it already showed on screen.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct PlacedPartDto {
     pub id: usize,
@@ -744,7 +743,7 @@ pub struct RepackSheetRequest {
     pub sheet: PolygonDto,
     pub placement: SheetPlacementDto,
     /// True, unpadded geometry for every id in `placement.parts` - just
-    /// this sheet's subset (the frontend already has all of it from
+    /// this sheet's subset (the UI already has all of it from
     /// `RunNestResponse::parts_by_id`).
     pub parts_by_id: HashMap<usize, PolygonDto>,
     /// The same config used for the main run, reused verbatim - not a
@@ -762,7 +761,7 @@ pub struct RepackSheetRequest {
 pub struct RepackSheetResponse {
     pub placement: SheetPlacementDto,
     /// `false` means `placement` is unchanged from the request - the
-    /// frontend uses this to show "no improvement found" vs "improved".
+    /// the UI uses this to show "no improvement found" vs "improved".
     pub improved: bool,
     pub utilisation: f64,
 }
@@ -773,15 +772,14 @@ pub struct RunNestResponse {
     pub fitness: f64,
     pub utilisation: f64,
     pub unplaced_count: usize,
-    /// Ids of the parts that never fit any sheet, so the frontend can show
+    /// Ids of the parts that never fit any sheet, so the UI can show
     /// *which* parts are missing (highlighted distinctly) instead of just
     /// the count.
     pub unplaced_ids: Vec<usize>,
     /// The authoritative id -> shape mapping `expand_parts` built for this
-    /// run (true, unpadded geometry) - the frontend should hand this back
-    /// to `export_dxf_command` verbatim rather than resending its own
-    /// `parts`/quantities for `export_dxf` to re-run `expand_parts` on a
-    /// second time. Re-deriving ids from client-resent input was a real
+    /// run (true, unpadded geometry) - the UI should hand this back
+    /// to `export_dxf`/`export_svg` verbatim rather than resending its own
+    /// `parts`/quantities for them to re-run `expand_parts` on a second time. Re-deriving ids from client-resent input was a real
     /// silent-corruption risk: if that resent list ever differed in order,
     /// count, or content from what actually produced `placements`' ids (a
     /// stale cached array, a reorder, anything), `export_dxf` would resolve
@@ -790,7 +788,7 @@ pub struct RunNestResponse {
     pub parts_by_id: HashMap<usize, PolygonDto>,
     /// The per-part orientation constraints this run actually applied, keyed
     /// the same way `parts_by_id` is. Authoritative for the same reason it
-    /// is: a later `repack_sheet_command` must be held to the same rules the
+    /// is: a later `repack_sheet` must be held to the same rules the
     /// nest was, and re-deriving them from a client-resent `parts` list is
     /// exactly the silent-corruption risk described above.
     pub part_rules: HashMap<usize, PartRuleDto>,
@@ -798,10 +796,10 @@ pub struct RunNestResponse {
     /// found (chronological, not sorted by fitness) - the top-level
     /// `placements`/`fitness`/etc. above are just `history`'s last entry,
     /// duplicated for callers that only want the winner and don't care
-    /// about the rest. Lets the frontend show "the other nests it tried",
+    /// about the rest. Lets the UI show "the other nests it tried",
     /// not just the one that ended up best.
     pub history: Vec<NestSnapshotDto>,
-    /// True if a `cancel_nest_command` call cut the run short before
+    /// True if a user cancel (`NestCancelFlag`) cut the run short before
     /// `generations` completed - `placements`/`fitness`/etc. above are still
     /// the best found up to that point, not an error, since a user-requested
     /// stop is a normal outcome, not a failure.
@@ -845,10 +843,9 @@ pub struct BestResultDto {
     #[serde(default)]
     pub part_rules: HashMap<usize, PartRuleDto>,
     /// The config that produced this result. Needed because a recovered
-    /// result is a real, repackable/exportable result: without it the
-    /// frontend had `lastNestRequest` with no `.config` at all, so REPACK on
-    /// a recovered nest threw. Defaulted for the same backwards-compatibility
-    /// reason as `part_rules`.
+    /// result is a real, repackable/exportable result: without it there is
+    /// no config for REPACK to reuse. Defaulted for the same
+    /// backwards-compatibility reason as `part_rules`.
     #[serde(default)]
     pub config: Option<NestConfigDto>,
 }
@@ -941,11 +938,11 @@ impl From<&nesting::audit::AuditReport> for AuditReportDto {
     }
 }
 
-/// What `export_dxf_command`/`export_svg_command` need to write a nest
+/// What `export_dxf`/`export_svg` need to write a nest
 /// result back out to either format - shared by both (same input shape,
-/// only the on-disk format written differs) - exactly what the frontend
-/// already has after a `run_nest_command` call: the original request's
-/// `sheets` (true, unpadded geometry - the same ones `run_nest` was given,
+/// only the on-disk format written differs) - exactly what the UI
+/// already has after a `run_nest_with_progress` call: the original request's
+/// `sheets` (true, unpadded geometry - the same ones the run was given,
 /// not the padded shapes it built internally), `RunNestResponse::
 /// parts_by_id` (the authoritative id -> shape mapping that call already
 /// built - see its own doc comment for why this must be the same mapping,
@@ -1040,7 +1037,7 @@ pub struct RollerDto {
 }
 
 /// One row of the PDF report's piece table. Names and quantities live only
-/// in the frontend's own table, so they have to be sent - nothing on the
+/// in the UI's own table, so they have to be sent - nothing on the
 /// backend knows what the user called a shape.
 #[derive(Deserialize, Clone, Debug)]
 pub struct ReportPartDto {
@@ -1086,7 +1083,7 @@ pub struct ReportRequest {
     pub currency: String,
 }
 
-/// Payload for the `"nest-run-start"` event - fired once right before each
+/// Payload for `worker::Msg::RunStart` - fired once right before each
 /// escalating "Run"'s own generation loop starts (see `NestConfigDto::runs`'s
 /// own doc comment for the escalation this narrates), so the console can say
 /// what's about to be tried instead of only ever reporting after the fact.
@@ -1100,15 +1097,15 @@ pub struct NestRunStartDto {
     pub generations: usize,
 }
 
-/// Payload for the `"nest-run-complete"` event, fired once a "Run" finishes -
+/// Payload for `worker::Msg::RunComplete`, fired once a "Run" finishes -
 /// except a run that never placed a single individual (`generations: 0` for
 /// that run, or a cancel landing before the first individual finished),
-/// which has no `run_best` to report and so emits no event at all; the
-/// frontend only ever sees a `"nest-run-start"` for that attempt with no
+/// which has no `run_best` to report and so sends no message at all; the
+/// UI only ever sees a `RunStart` for that attempt with no
 /// matching completion. `improved` is true only if this run's result
 /// actually beat every run before it in the same escalation (via
 /// `nesting::ga::is_better_nest`), not just this run's own internal best -
-/// the frontend uses this to color-code the console line (a new overall
+/// the console uses this to color-code its line (a new overall
 /// best vs. a run that didn't pan out).
 #[derive(Serialize, Clone, Copy, Debug)]
 pub struct NestRunCompleteDto {

@@ -1,7 +1,7 @@
 //! Port of `background.js`'s single-threaded greedy per-sheet placement
 //! loop: `placeParts` + `tryPlacePartOnSheet` + the three placement-type
 //! scorers. Phase 3's first end-to-end milestone - no GA, no threads (see
-//! `RUST-REWRITE-PLAN.md` and `docs/PORT_STATUS.md`'s Phase 3 table).
+//! `docs/PORT_STATUS.md`'s Phase 3 table).
 //!
 //! Simplification vs. the original, not a functional change: the JS side
 //! converts every polygon to Clipper's own integer coordinate space by hand
@@ -165,8 +165,8 @@ pub const DEFAULT_DOMINANT_PART_AREA_THRESHOLD: f64 = 0.9;
 /// footprint before measuring overlap with already-placed material/the
 /// sheet edge - the "is this touching" probe width. Empirical starting
 /// point, same order of magnitude as real spacing/margin values already
-/// used elsewhere in this codebase (3-6.5mm in the since-removed `FLAT.dxf`
-/// benchmarks);
+/// used elsewhere in this codebase (3-6.5mm, measured on a since-deleted
+/// real-part fixture);
 /// tune against a real job if this doesn't clearly help.
 pub const TIGHT_FIT_PROBE_DISTANCE: f64 = 1.0;
 
@@ -354,13 +354,6 @@ pub fn rotation_steps(config: &PlacementConfig, part_id: usize, from: f64) -> Ve
             out
         }
     }
-}
-
-/// Whether a part may be mirrored: its own rule if it has one, otherwise the
-/// job-wide default. See `PartRule`.
-#[must_use]
-pub fn part_may_mirror(rules: &PartRules, part_id: usize, global: bool) -> bool {
-    rules.get(&(part_id & !crate::dispatch::MIRROR_ID_BIT)).map_or(global, |r| r.mirror)
 }
 
 /// A part queued for nesting. `polygon`/`rotation` are replaced (not
@@ -1635,7 +1628,7 @@ fn advance_rotation(current: f64, step: f64) -> f64 {
 /// legal placement on `sheet`, given everything else already on it?
 ///
 /// The authority behind the UI's drag-a-part feedback. Deliberately answered
-/// here rather than approximated in the frontend: this is the *same*
+/// here rather than approximated in the UI: this is the *same*
 /// `has_material_overlap`/`has_material_outside_sheet` pair the placement
 /// engine itself accepts or rejects candidates with, so a hand-placed part
 /// is held to exactly the standard an engine-placed one is - including
@@ -1953,8 +1946,7 @@ pub fn place_parts(
             // Extending this to `GravityCorrective` (not just TightFit/
             // GravityTightFit) turned out to be the fix for a real
             // benchmark regression: on a real 170-part/~100-sheet job
-            // (the `FLAT.dxf`+`FLAT-struck.dxf` fixtures, since removed from the
-            // tree) averaging only
+            // (measured on a since-deleted real-part fixture) averaging only
             // ~1.7 parts per sheet, most sheets never reach a 3rd part at
             // all, so the *first* part's placement quality dominates -
             // before this, GravityCorrective's first part used the plain
@@ -3576,20 +3568,6 @@ mod tests {
         let config = rules(&[(3, &[0.0, 180.0], true)]);
         let angles: Vec<f64> = rotation_steps(&config, 3 ^ crate::dispatch::MIRROR_ID_BIT, 0.0).iter().map(|(a, _)| *a).collect();
         assert_eq!(angles, vec![0.0, 180.0]);
-        assert!(part_may_mirror(&config.part_rules, 3 ^ crate::dispatch::MIRROR_ID_BIT, false));
-    }
-
-    #[test]
-    fn a_part_rule_overrides_the_job_wide_mirror_switch_in_both_directions() {
-        let deny = rules(&[(0, &[], false)]);
-        assert!(!part_may_mirror(&deny.part_rules, 0, true), "a part may opt out of a mirroring job");
-
-        let allow = rules(&[(0, &[], true)]);
-        assert!(part_may_mirror(&allow.part_rules, 0, false), "and into a non-mirroring one");
-
-        // A part with no rule follows the job.
-        assert!(part_may_mirror(&allow.part_rules, 1, true));
-        assert!(!part_may_mirror(&allow.part_rules, 1, false));
     }
 
     /// End to end through `place_parts`: whatever the search does, a

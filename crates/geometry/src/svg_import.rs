@@ -63,7 +63,7 @@ const MM_PER_PX: f64 = 25.4 / 96.0;
 ///
 /// `unit_override`, when `Some`, names the real-world unit one raw SVG user
 /// unit represents (`"mm"`/`"cm"`/`"m"`/`"px"`) and skips
-/// `viewBox`/`width`/`height`-based auto-detection entirely - the frontend
+/// `viewBox`/`width`/`height`-based auto-detection entirely - the UI
 /// prompts for this on every SVG import (many real-world SVGs carry no
 /// physically-meaningful `width`/`height` at all, or ones a design tool
 /// invented rather than the part's true intended size, so auto-detection
@@ -91,8 +91,7 @@ pub fn parse_svg(svg_text: &str, curve_tolerance: f64, unit_override: Option<&st
     // also reverses its winding direction (CCW becomes CW), corrupting every
     // winding-sensitive algorithm downstream (Clipper2 offset direction, NFP
     // tracing) even though area/bounding-box checks alone wouldn't catch it
-    // (confirmed against a real fixture: hat-monotile.svg and
-    // hat-monotile.dxf describe the same physical part, and without this
+    // (confirmed against a part imported from both formats: without this
     // flip their `polygon_area` signs disagree even though the unsigned
     // areas match exactly - see svg_fixtures.rs's cross-format parity test).
     let base = Mat { a: scale_x, b: 0.0, c: 0.0, d: -scale_y, e: 0.0, f: 0.0 };

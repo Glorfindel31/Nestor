@@ -106,11 +106,7 @@ impl Default for Options {
                 placement_type: PlacementTypeDto::TightFit,
                 rotations: 4,
                 // Mirrors `ui::state::ConfigForm::default` on purpose - the
-                // harness has to measure what the window actually ships, and
-                // these used to be the untuned numbers the deleted Electron
-                // frontend shipped
-                // (population 10, generations 5, tolerance 0.1), making every
-                // bench row 2-4x slower than a real run.
+                // harness has to measure what the window actually ships.
                 population_size: 4,
                 mutation_rate: 10.0,
                 dominant_part_area_threshold: nesting::placement::DEFAULT_DOMINANT_PART_AREA_THRESHOLD,

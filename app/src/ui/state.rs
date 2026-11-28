@@ -287,8 +287,8 @@ impl Default for ConfigForm {
         // Not `NestConfigDto`'s serde defaults - those exist to keep old saved
         // configs behaving unchanged and must not move.
         //
-        // **Measured, not inherited.** These used to mirror the old web UI's
-        // The deleted Electron frontend's field defaults (`runs: 6, rotations: 2,
+        // **Measured, not inherited.** These used to mirror the Electron
+        // app's field defaults (`runs: 6, rotations: 2,
         // population_size: 6, generations: 5, curve_tolerance: 0.1`), and that
         // combination is unusable on a real job. `runs` escalates every
         // attempt by +1 rotation, +4 population and +5 generations, so six

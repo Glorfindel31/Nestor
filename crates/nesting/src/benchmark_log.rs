@@ -7,7 +7,7 @@
 //!   run, header written once - meant for lining up many runs side by side
 //!   (e.g. in a spreadsheet), not generation-by-generation detail.
 //!
-//! Not a Tauri/UI concern - this is diagnostic tooling for tuning the engine
+//! Not a UI concern - this is diagnostic tooling for tuning the engine
 //! itself (see `docs/PORT_STATUS.md`'s Phase 8 row and the empirical
 //! rotation-angle-grid/mutation-rate-cap sweeps that produced some of this
 //! codebase's other preserved gotchas), hence living in `nesting` rather

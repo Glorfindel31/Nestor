@@ -1,8 +1,5 @@
-// No console window when launched from Explorer. This attribute is the whole
-// of that fix - the Tauri template that this project started from ships it by
-// default and it had simply never been added here, so every release build
-// opened a stray terminal alongside the window. `not(debug_assertions)` keeps
-// stdout/stderr visible under `cargo run`, where it's wanted.
+// No console window when launched from Explorer. `not(debug_assertions)`
+// keeps stdout/stderr visible under `cargo run`, where it's wanted.
 //
 // It is also why the headless CLI is a *separate* binary (`src/bin/nest.rs`)
 // rather than a subcommand of this one: a `windows` subsystem executable run

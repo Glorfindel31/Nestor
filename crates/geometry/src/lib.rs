@@ -1,5 +1,5 @@
 //! Pure geometry math: Clipper2 wrapper, NFP-tracing primitives, DXF import.
-//! Zero I/O, zero threading — see RUST-REWRITE-PLAN.md Phase 1.
+//! Zero I/O, zero threading.
 
 pub mod arc_fit;
 pub mod circular_nfp;

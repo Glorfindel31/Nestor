@@ -1,5 +1,5 @@
 //! Stateful/concurrent nesting engine: NfpCache, GA, placement, rayon dispatch,
-//! progress events. See RUST-REWRITE-PLAN.md Phase 3-5.
+//! progress events.
 
 pub mod audit;
 pub mod banded;

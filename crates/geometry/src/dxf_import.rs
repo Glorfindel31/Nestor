@@ -47,7 +47,7 @@ use dxf::{Drawing, Point as DxfPoint};
 
 use crate::circular_nfp::Circle;
 use crate::point::Point;
-use crate::polygon::{get_polygon_bounds, point_in_polygon, polygon_area, Bounds};
+use crate::polygon::{point_in_polygon, polygon_area};
 
 /// One `TEXT`/`MTEXT` entity, reduced to the fields that matter for
 /// nesting: where it sits and how it's oriented (both of which must move
@@ -1202,38 +1202,12 @@ pub fn attach_texts(roots: &mut [LayeredPolygon], texts: Vec<TextAnnotation>) {
     }
 }
 
-/// Port of the plan's "oversized-part bbox check": true if `part`'s bounds
-/// don't fit within `sheet_bounds` in either dimension (part can never be
-/// placed on this sheet in any rotation-free orientation).
-pub fn is_oversized(part: &[Point], sheet_bounds: Bounds) -> bool {
-    match get_polygon_bounds(part) {
-        Some(b) => b.width > sheet_bounds.width || b.height > sheet_bounds.height,
-        None => false,
-    }
-}
-
-/// Port of `getOversizedParts`'s "either orientation" check
-/// (`frontend/ui/services/nesting.service.js`): true only if `part` is too
-/// large for `sheet_bounds` at *every* angle in the `rotations`-step grid,
-/// not just its as-imported orientation - a long thin part that's wider
-/// than the sheet at rotation 0 but fits fine rotated 90 degrees must not
-/// read as oversized. `is_oversized` itself stays the single-orientation
-/// primitive this builds on.
-pub fn is_oversized_at_any_rotation(part: &[Point], sheet_bounds: Bounds, rotations: u32) -> bool {
-    let step = 2.0 * std::f64::consts::PI / rotations.max(1) as f64;
-    (0..rotations.max(1)).all(|i| {
-        let angle = step * i as f64;
-        let (sin, cos) = angle.sin_cos();
-        let rotated: Vec<Point> = part.iter().map(|p| Point::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos)).collect();
-        is_oversized(&rotated, sheet_bounds)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use dxf::entities::{Arc, Circle as DxfCircle, EntityCommon, LwPolyline};
     use dxf::{LwPolylineVertex, Point as DxfPoint};
+    use crate::polygon::get_polygon_bounds;
 
     /// `Edge::reversed` is the one place a bulge has to be *rewritten* rather
     /// than carried: walking a segment the other way moves it onto the vertex
@@ -1650,38 +1624,6 @@ mod tests {
         assert_eq!(nested_hole.layer, "DRILL");
         assert_eq!(nested_hole.children.len(), 1, "island should nest under the hole, not the outer square");
         assert_eq!(nested_hole.children[0].layer, "CUT");
-    }
-
-    #[test]
-    fn is_oversized_flags_a_part_bigger_than_the_sheet() {
-        let part = [
-            Point::new(0.0, 0.0),
-            Point::new(100.0, 0.0),
-            Point::new(100.0, 100.0),
-            Point::new(0.0, 100.0),
-        ];
-        let sheet = Bounds { x: 0.0, y: 0.0, width: 50.0, height: 50.0 };
-        assert!(is_oversized(&part, sheet));
-
-        let small_sheet_fitting_part = [
-            Point::new(0.0, 0.0),
-            Point::new(10.0, 0.0),
-            Point::new(10.0, 10.0),
-            Point::new(0.0, 10.0),
-        ];
-        assert!(!is_oversized(&small_sheet_fitting_part, sheet));
-    }
-
-    /// The exact case `is_oversized` alone gets wrong: a long thin part
-    /// that's wider than the sheet at rotation 0 but fits fine rotated 90
-    /// degrees.
-    #[test]
-    fn is_oversized_at_any_rotation_tries_rotating_before_giving_up() {
-        let long_thin_part = [Point::new(0.0, 0.0), Point::new(80.0, 0.0), Point::new(80.0, 10.0), Point::new(0.0, 10.0)];
-        let sheet = Bounds { x: 0.0, y: 0.0, width: 50.0, height: 100.0 };
-
-        assert!(is_oversized(&long_thin_part, sheet), "80x10 shouldn't fit a 50-wide sheet at rotation 0");
-        assert!(!is_oversized_at_any_rotation(&long_thin_part, sheet, 4), "rotated 90 degrees it's 10x80, which fits a 50x100 sheet");
     }
 
     fn square_layered(x: f64, y: f64, size: f64, layer: &str) -> LayeredPolygon {

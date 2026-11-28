@@ -154,12 +154,6 @@ pub fn sheet_remnants(sheet: &[Point], placed: &[PlacedOutline], spacing: f64) -
     out
 }
 
-/// Largest axis-aligned rectangle fitting inside `polygon`.
-#[must_use]
-pub fn largest_inscribed_rect(polygon: &[Point]) -> Option<Bounds> {
-    largest_inscribed_rect_with_holes(polygon, &[])
-}
-
 /// Largest axis-aligned rectangle inside `polygon` and clear of every hole.
 ///
 /// **Never larger than the truth.** The region is first rasterised on a grid
@@ -454,7 +448,7 @@ mod tests {
 
     #[test]
     fn the_inscribed_rect_of_a_plain_rectangle_is_itself() {
-        let r = largest_inscribed_rect(&rect(10.0, 20.0, 30.0, 40.0)).expect("has bounds");
+        let r = largest_inscribed_rect_with_holes(&rect(10.0, 20.0, 30.0, 40.0), &[]).expect("has bounds");
         assert!((r.width - 30.0).abs() < 1e-6 && (r.height - 40.0).abs() < 1e-6, "{r:?}");
     }
 
@@ -473,7 +467,7 @@ mod tests {
             Point::new(100.0, 100.0),
             Point::new(0.0, 100.0),
         ];
-        let r = largest_inscribed_rect(&slot).expect("has bounds");
+        let r = largest_inscribed_rect_with_holes(&slot, &[]).expect("has bounds");
         let crosses = r.x < 39.0 && r.x + r.width > 37.0 && r.y < 80.0;
         assert!(!crosses, "rect runs through the slot: {r:?}");
         assert!(r.width * r.height >= 61.0 * 100.0 - 100.0, "must find the 61x100 part, got {r:?}");
@@ -489,7 +483,7 @@ mod tests {
             let t = std::f64::consts::FRAC_PI_2 * k as f64 / 200.0;
             poly.push(Point::new(300.0 * t.sin(), 300.0 * t.cos()));
         }
-        let r = largest_inscribed_rect(&poly).expect("has bounds");
+        let r = largest_inscribed_rect_with_holes(&poly, &[]).expect("has bounds");
         assert!(r.width * r.height >= 700_000.0 - 2_000.0, "expected ~700000mm2, got {r:?}");
         for (x, y) in [(r.x, r.y), (r.x + r.width, r.y), (r.x, r.y + r.height), (r.x + r.width, r.y + r.height)] {
             // 0.01: the bite is 200 chords, which sag ~0.002mm inside the true arc.
@@ -510,7 +504,7 @@ mod tests {
 
     #[test]
     fn a_plain_rectangle_is_found_to_full_size() {
-        let r = largest_inscribed_rect(&rect(0.0, 0.0, 100.0, 50.0)).expect("has bounds");
+        let r = largest_inscribed_rect_with_holes(&rect(0.0, 0.0, 100.0, 50.0), &[]).expect("has bounds");
         assert!(r.width >= 99.99 && r.height >= 49.99, "{r:?}");
     }
 }

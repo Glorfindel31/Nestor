@@ -228,6 +228,17 @@ mod tests {
         }
     }
 
+    /// Every language carries every English key. The fallback to English
+    /// keeps a gap from breaking anything, which is exactly why gaps went
+    /// unnoticed: six labels shipped in English in seven languages.
+    #[test]
+    fn every_language_has_every_english_key() {
+        for lang in Lang::ALL {
+            let missing: Vec<&String> = english().keys().filter(|k| entry(lang, k).is_none()).collect();
+            assert!(missing.is_empty(), "{} is missing {missing:?}", lang.code());
+        }
+    }
+
     /// Catches the commonest contributor mistake by far: a mistyped or
     /// renamed key, which would otherwise sit in the file looking translated
     /// while the UI quietly shows English.

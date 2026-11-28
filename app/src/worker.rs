@@ -2,11 +2,8 @@
 //!
 //! `ui::App::update` runs on the thread that pumps the window's event loop.
 //! Anything slow called from there freezes the window solid for its whole
-//! duration - no repaint, no input, nothing. That is not hypothetical: this
-//! project shipped exactly that bug under Tauri (both commands were
-//! synchronous `#[tauri::command]`s, which run on the IPC dispatch thread,
-//! which on desktop is the event-loop thread) and an 80-generation run made
-//! the app look hung. See `docs/PORT_STATUS.md`'s Phase 6 row.
+//! duration - no repaint, no input, nothing. This shipped once (an
+//! 80-generation run made the app look hung); `docs/PORT_STATUS.md` Phase 6.
 //!
 //! So: every call into `crate::commands` happens on a thread spawned here,
 //! and results come back as `Msg`s on a channel the UI drains at the top of
@@ -142,6 +139,8 @@ pub enum Msg {
 
     /// Free-form narration for the console window.
     Log(String),
+    /// Same as `Log`, shown as an error.
+    Error(String),
 }
 
 pub struct Worker {
@@ -170,16 +169,29 @@ impl Worker {
     }
 
     /// Runs `job` on a fresh thread with a sender and a repaint handle.
-    fn spawn(&self, job: impl FnOnce(&Emit) + Send + 'static) {
+    ///
+    /// If `job` panics, the panic goes to the console and `on_panic` turns
+    /// it into the job's own reply. The UI sets a busy flag per job that
+    /// only that reply clears, so without it one panic wedges the flag (and
+    /// for a nest, `begin_run`) until restart.
+    fn spawn(&self, on_panic: impl FnOnce(String) -> Option<Msg> + Send + 'static, job: impl FnOnce(&Emit) + Send + 'static) {
         let emit = Emit { tx: std::sync::Mutex::new(self.tx.clone()), ctx: self.ctx.clone() };
-        std::thread::spawn(move || job(&emit));
+        std::thread::spawn(move || {
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&emit))) {
+                let e = format!("internal error: {}", panic_text(&*payload));
+                emit.send(Msg::Error(e.clone()));
+                if let Some(msg) = on_panic(e) {
+                    emit.send(msg);
+                }
+            }
+        });
     }
 
     /// Reads `config.json` and `best_result.json`. On its own thread like
     /// everything else - it's two small reads, but doing them inline would
     /// mean the very first frame is the one that blocks.
     pub fn load_saved(&self) {
-        self.spawn(|emit| {
+        self.spawn(|e| Some(Msg::Loaded { config: None, best: None, errors: vec![e] }), |emit| {
             let mut errors = Vec::new();
             let config = commands::load_config().unwrap_or_else(|e| {
                 errors.push(format!("could not read saved config: {e}"));
@@ -196,7 +208,7 @@ impl Worker {
     /// Asks GitHub whether a newer release exists. Failure is logged and
     /// dropped: an offline machine gets no banner and no complaint.
     pub fn check_update(&self) {
-        self.spawn(|emit| match crate::update::check(env!("CARGO_PKG_VERSION")) {
+        self.spawn(|_| None, |emit| match crate::update::check(env!("CARGO_PKG_VERSION")) {
             Ok(Some(release)) => emit.send(Msg::UpdateAvailable(release)),
             Ok(None) => {}
             Err(e) => emit.send(Msg::Log(format!("update check failed: {e}"))),
@@ -207,17 +219,22 @@ impl Worker {
     /// to parse is reported and skipped, not fatal to the batch - one bad
     /// DXF in a drop of thirty should not lose the other twenty-nine.
     pub fn import(&self, paths: Vec<std::path::PathBuf>, tolerance: f64, svg_unit: Option<String>) {
-        self.spawn(move |emit| {
+        self.spawn(|_| Some(Msg::ImportBatchDone { ok: 0, failed: 1 }), move |emit| {
             let (mut ok, mut failed) = (0, 0);
             for path in paths {
                 let p = path.to_string_lossy().to_string();
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone());
                 let is_svg = path.extension().map(|e| e.eq_ignore_ascii_case("svg")).unwrap_or(false);
-                let result = if is_svg {
-                    commands::import_svg(&p, tolerance, svg_unit.as_deref())
-                } else {
-                    commands::import_dxf(&p, tolerance).map(|shapes| (shapes, false))
-                };
+                // Caught per file, so one drawing that trips a parser bug is
+                // reported like any other bad file instead of ending the batch.
+                let result = std::panic::catch_unwind(|| {
+                    if is_svg {
+                        commands::import_svg(&p, tolerance, svg_unit.as_deref())
+                    } else {
+                        commands::import_dxf(&p, tolerance).map(|shapes| (shapes, false))
+                    }
+                })
+                .unwrap_or_else(|payload| Err(format!("internal error: {}", panic_text(&*payload))));
                 match result {
                     Ok((shapes, size_guessed)) => {
                         ok += 1;
@@ -249,9 +266,13 @@ impl Worker {
         let request_sheets = request.sheets.clone();
         let request_config = Some(request.config.clone());
         let live_on = self.live.clone();
+        let panic_flag = self.cancel.clone();
 
-
-        self.spawn(move |emit| {
+        let on_panic = move |e| {
+            panic_flag.end_run();
+            Some(Msg::NestDone(Box::new(Err(e))))
+        };
+        self.spawn(on_panic, move |emit| {
             let result = commands::run_nest_with_progress(
                 request,
                 |generation, generations, best| {
@@ -328,19 +349,19 @@ impl Worker {
     }
 
     pub fn repack(&self, request: RepackSheetRequest) {
-        self.spawn(move |emit| emit.send(Msg::Repacked(Box::new(commands::repack_sheet(request)))));
+        self.spawn(|e| Some(Msg::Repacked(Box::new(Err(e)))), move |emit| emit.send(Msg::Repacked(Box::new(commands::repack_sheet(request)))));
     }
 
     pub fn validate(&self, request: ValidatePlacementRequest) {
-        self.spawn(move |emit| emit.send(Msg::Validated(Box::new(commands::validate_placement(request)))));
+        self.spawn(|e| Some(Msg::Validated(Box::new(Err(e)))), move |emit| emit.send(Msg::Validated(Box::new(commands::validate_placement(request)))));
     }
 
     pub fn audit(&self, request: AuditRequest, rollers: Option<crate::dto::RollerDto>) {
-        self.spawn(move |emit| emit.send(Msg::Audited(Box::new(commands::audit_with_rollers(request, rollers)))));
+        self.spawn(|e| Some(Msg::Audited(Box::new(Err(e)))), move |emit| emit.send(Msg::Audited(Box::new(commands::audit_with_rollers(request, rollers)))));
     }
 
     pub fn tabs(&self, seq: u64, request: TabRequest) {
-        self.spawn(move |emit| emit.send(Msg::Tabs(seq, commands::plan_tabs(request))));
+        self.spawn(move |_| Some(Msg::Tabs(seq, Vec::new())), move |emit| emit.send(Msg::Tabs(seq, commands::plan_tabs(request))));
     }
 
     /// Reads a project and re-imports every drawing it still resolves, all
@@ -348,7 +369,7 @@ impl Worker {
     /// window if the UI fed the paths back through the normal import path
     /// itself, and doing it here keeps the whole open in one message.
     pub fn open_project(&self, path: std::path::PathBuf) {
-        self.spawn(move |emit| {
+        self.spawn(|e| Some(Msg::ProjectLoaded(Box::new(Err(e)))), move |emit| {
             let result = commands::load_project(&path.to_string_lossy()).map(|project: ProjectFile| {
                 let config = project.config.clone();
                 let (shapes, warnings) = commands::resolve_project(project);
@@ -359,32 +380,32 @@ impl Worker {
     }
 
     pub fn save_project(&self, path: std::path::PathBuf, project: ProjectFile) {
-        self.spawn(move |emit| {
+        self.spawn(|e| Some(Msg::ProjectSaved(Err(e))), move |emit| {
             let result = commands::save_project(&path.to_string_lossy(), &project).map(|()| path);
             emit.send(Msg::ProjectSaved(result));
         });
     }
 
     pub fn load_store(&self) {
-        self.spawn(|emit| emit.send(Msg::StoreLoaded(Box::new(commands::load_shape_store()))));
+        self.spawn(|e| Some(Msg::StoreLoaded(Box::new(Err(e)))), |emit| emit.send(Msg::StoreLoaded(Box::new(commands::load_shape_store()))));
     }
 
     /// Writes the store and reports back what it wrote. The whole store goes
     /// over rather than a delta: it is a few kilobytes, and a delta protocol
     /// is a way to get the UI and the file out of step for no measurable gain.
     pub fn save_store(&self, store: ShapeStore) {
-        self.spawn(move |emit| {
+        self.spawn(|e| Some(Msg::StoreSaved(Box::new(Err(e)))), move |emit| {
             let result = commands::save_shape_store(&store).map(|()| store);
             emit.send(Msg::StoreSaved(Box::new(result)));
         });
     }
 
     pub fn compute_remnants(&self, request: RemnantRequest) {
-        self.spawn(move |emit| emit.send(Msg::RemnantsComputed(Box::new(commands::compute_remnants(request)))));
+        self.spawn(|e| Some(Msg::RemnantsComputed(Box::new(Err(e)))), move |emit| emit.send(Msg::RemnantsComputed(Box::new(commands::compute_remnants(request)))));
     }
 
     pub fn export(&self, format: ExportFormat, path: std::path::PathBuf, request: ExportRequest, report: Option<ReportRequest>) {
-        self.spawn(move |emit| {
+        self.spawn(move |e| Some(Msg::Exported { format, result: Err(e) }), move |emit| {
             let p = path.to_string_lossy().to_string();
             let result = match format {
                 ExportFormat::Dxf => commands::export_dxf(&p, request),
@@ -401,7 +422,7 @@ impl Worker {
     }
 
     pub fn save_config(&self, config: NestConfigDto) {
-        self.spawn(move |emit| {
+        self.spawn(|_| None, move |emit| {
             if let Err(e) = commands::save_config(&config) {
                 emit.send(Msg::Log(format!("could not save config: {e}")));
             }
@@ -409,12 +430,18 @@ impl Worker {
     }
 
     pub fn clear_best_result(&self) {
-        self.spawn(|emit| {
+        self.spawn(|_| None, |emit| {
             if let Err(e) = commands::clear_best_result() {
                 emit.send(Msg::Log(format!("could not clear saved best result: {e}")));
             }
         });
     }
+}
+
+/// The message a `panic!` was raised with, whichever of the two payload
+/// types it carries.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("unknown panic")
 }
 
 /// One position the engine scored for a part and did not necessarily take.
@@ -565,6 +592,43 @@ mod tests {
         frame.reset();
         assert!(frame.sheets.is_empty());
         assert!(frame.ghost.is_none());
+    }
+
+    /// A job that panics must still answer: the UI flips a busy flag
+    /// (`running`, `importing`, ...) per job and only the job's own reply
+    /// clears it, so a reply that dies with the thread wedges that flag
+    /// until restart. For a nest it also leaves `begin_run` refusing every
+    /// later run as "already running".
+    #[test]
+    fn a_panicking_nest_still_reports_done_and_frees_the_run_slot() {
+        let worker = Worker::new(egui::Context::default());
+        worker.cancel.begin_run().expect("first run");
+        let flag = worker.cancel.clone();
+        worker.spawn(
+            move |e| {
+                flag.end_run();
+                Some(Msg::NestDone(Box::new(Err(e))))
+            },
+            |_| panic!("engine blew up"),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (mut logged, mut done) = (false, None);
+        while done.is_none() && std::time::Instant::now() < deadline {
+            match worker.rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(Msg::Error(line)) => logged = line.contains("engine blew up"),
+                Ok(Msg::NestDone(r)) => done = Some(*r),
+                _ => {}
+            }
+        }
+        assert!(logged, "the panic should reach the console");
+        assert!(matches!(done, Some(Err(e)) if e.contains("engine blew up")), "NestDone(Err) must arrive");
+        worker.cancel.begin_run().expect("the run slot must be free again");
+    }
+
+    #[test]
+    fn panic_text_reads_both_payload_kinds() {
+        assert_eq!(panic_text(&*Box::new("static") as &(dyn std::any::Any + Send)), "static");
+        assert_eq!(panic_text(&*Box::new(String::from("owned")) as &(dyn std::any::Any + Send)), "owned");
     }
 
     /// The throttle is the whole reason this type exists: parts land every
