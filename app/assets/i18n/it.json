@@ -225,6 +225,8 @@
   "max_threads_label": "THREAD CPU MAX",
   "max_threads_hint": "Questo computer ne ha {cores}. 0 li usa tutti.",
   "max_threads_tooltip": "Quanti core della CPU il programma può usare contemporaneamente mentre cerca un buon riempimento. 0 = usare tutti i core del computer (il più veloce). Metti un numero più basso per lasciare CPU libera ad altri programmi mentre gira.",
+  "curve_simplify_label": "DETTAGLIO CURVE (mm)",
+  "curve_simplify_tooltip": "Quanto il nesting può arrotondare le curve durante la ricerca, in mm. Un valore maggiore è più veloce sui lavori con molte parti curve o complesse, ma le parti possono finire un po' più distanti dalla spaziatura (mai più vicine: il risultato finale viene sempre ricontrollato sulle curve esatte). 0,1 è il default e non perde nulla di misurabile. Prova 0,3 su un lavoro grande con curve; 0 usa i contorni esatti (il più lento).",
   "seed_label": "SEME",
   "seed_tooltip": "Punto di partenza della casualità della ricerca (ordine e rotazioni dei tentativi iniziali, ogni scelta di mutazione/incrocio in ogni turno). Lo stesso seme con tutto il resto uguale riproduce sempre esattamente lo stesso risultato - cambialo per campionare un altro punto di partenza casuale, tienilo fisso per confrontare altre impostazioni in modo onesto.",
   "bottom_bar_summary_tooltip": "Lamiere usate / pezzi non posati / sfruttamento del materiale per il miglior risultato attuale - resta visibile anche con questa barra compressa.",

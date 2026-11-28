@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dxf::Drawing;
-use geometry::clearance::{pad_part_polygon, prepare_sheet_polygon};
+use geometry::clearance::{pad_part_polygon_with, prepare_sheet_polygon};
 use geometry::dxf_export::{PlacedShape, SheetLayout};
 use geometry::dxf_import::{rotate_layered_polygon, shift_layered_polygon, LayeredPolygon};
 use nesting::cache::NfpCache;
@@ -535,7 +535,7 @@ pub fn repack_sheet(request: RepackSheetRequest) -> Result<RepackSheetResponse, 
         .into_iter()
         .map(|(id, dto)| {
             let poly: LayeredPolygon = dto.into();
-            Ok((id, pad_part_polygon(&poly, spacing).ok_or("spacing leaves a part with no usable outline")?))
+            Ok((id, pad_part_polygon_with(&poly, spacing, request.config.curve_simplify).ok_or("spacing leaves a part with no usable outline")?))
         })
         .collect::<Result<_, &str>>()?;
 
@@ -758,6 +758,9 @@ fn validate_nest_config(config: &NestConfigDto) -> Result<(), String> {
     if config.curve_tolerance <= 0.0 {
         return Err("curve_tolerance must be > 0".into());
     }
+    if !(0.0..=2.0).contains(&config.curve_simplify) {
+        return Err("curve_simplify must be between 0 and 2 mm".into());
+    }
     if !(config.dominant_part_area_threshold > 0.0 && config.dominant_part_area_threshold <= 1.0) {
         return Err("dominant_part_area_threshold must be between 0 (exclusive) and 1".into());
     }
@@ -779,13 +782,14 @@ pub fn validate_placement(request: ValidatePlacementRequest) -> Result<ValidateP
     validate_nest_config(&request.config)?;
     let margin = request.config.effective_margin();
     let spacing = request.config.effective_spacing();
+    let curve_simplify = request.config.curve_simplify;
 
     let true_sheet: LayeredPolygon = request.sheet.into();
     let sheet = prepare_sheet_polygon(&true_sheet, margin, spacing).ok_or("margin/spacing leaves the sheet with no usable area")?;
 
     let pad = |dto: PolygonDto| -> Result<LayeredPolygon, String> {
         let poly: LayeredPolygon = dto.into();
-        pad_part_polygon(&poly, spacing).ok_or_else(|| "spacing leaves a part with no usable outline".to_string())
+        pad_part_polygon_with(&poly, spacing, curve_simplify).ok_or_else(|| "spacing leaves a part with no usable outline".to_string())
     };
 
     let mut parts_by_id: HashMap<usize, LayeredPolygon> = HashMap::new();
@@ -1037,7 +1041,10 @@ pub fn audit_nest(request: crate::dto::AuditRequest) -> Result<crate::dto::Audit
     let mut resolved: HashMap<usize, (LayeredPolygon, LayeredPolygon)> = HashMap::new();
     for (id, dto) in request.parts_by_id {
         let poly: LayeredPolygon = dto.into();
-        let padded = pad_part_polygon(&poly, spacing).ok_or_else(|| format!("spacing leaves part {id} with no usable outline"))?;
+        // The exact buffer of the true curves, not the coarsened one the nest
+        // placed with: this is the final check that the remade curves keep
+        // `spacing`. The nest's outline contains this one, so it can only pass.
+        let padded = geometry::clearance::pad_part_polygon_exact(&poly, spacing).ok_or_else(|| format!("spacing leaves part {id} with no usable outline"))?;
         resolved.insert(id, (poly, padded));
     }
 
@@ -1196,7 +1203,7 @@ fn prepare_nest_inputs(request: RunNestRequest) -> Result<PreparedNestInputs, St
     let parts_by_id: HashMap<usize, LayeredPolygon> = true_parts_by_id
         .iter()
         .map(|(&id, part)| {
-            Ok((id, pad_part_polygon(part, spacing).ok_or("spacing leaves a part with no usable outline")?))
+            Ok((id, pad_part_polygon_with(part, spacing, request.config.curve_simplify).ok_or("spacing leaves a part with no usable outline")?))
         })
         .collect::<Result<_, &str>>()?;
 
@@ -1823,6 +1830,7 @@ mod tests {
             mutation_rate: 15.0,
             dominant_part_area_threshold: nesting::placement::DEFAULT_DOMINANT_PART_AREA_THRESHOLD,
             curve_tolerance: 0.3,
+            curve_simplify: geometry::clearance::DEFAULT_CURVE_SIMPLIFY,
             generations,
             margin: 0.0,
             kerf: 0.0,

@@ -131,6 +131,16 @@ fn snap_settings_open() {
 
 #[test]
 #[ignore]
+fn snap_settings_advanced() {
+    let mut h = harness_sized([1280.0, 1400.0]);
+    h.state_mut().settings_open = true;
+    h.state_mut().advanced_open = true;
+    h.run_steps(3);
+    save(&mut h, "settings_advanced");
+}
+
+#[test]
+#[ignore]
 fn snap_lang_ja() {
     let mut h = harness();
     let ctx = h.ctx.clone();

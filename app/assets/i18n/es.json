@@ -225,6 +225,8 @@
   "max_threads_label": "HILOS DE CPU MÁX.",
   "max_threads_hint": "Este ordenador tiene {cores}. 0 los usa todos.",
   "max_threads_tooltip": "Cuántos núcleos de CPU puede usar el programa a la vez mientras busca un buen aprovechamiento. 0 = usar todos los núcleos del ordenador (lo más rápido). Ponga un número menor para dejar CPU libre a otros programas mientras se ejecuta.",
+  "curve_simplify_label": "DETALLE DE CURVAS (mm)",
+  "curve_simplify_tooltip": "Cuánto puede redondear el anidado las curvas mientras busca, en mm. Un valor mayor es más rápido en trabajos con muchas piezas curvas o complejas, pero las piezas pueden quedar un poco más separadas que el espaciado (nunca más juntas: el resultado final siempre se vuelve a comprobar con las curvas exactas). 0,1 es el valor predeterminado y no pierde nada medible. Pruebe 0,3 en un trabajo grande con curvas; 0 usa los contornos exactos (lo más lento).",
   "seed_label": "SEMILLA",
   "seed_tooltip": "Punto de partida del azar de la búsqueda (orden y giros de los intentos iniciales, cada decisión de mutación/cruce en cada ronda). La misma semilla con todo lo demás igual reproduce siempre exactamente el mismo resultado - cámbiela para muestrear otro punto de partida aleatorio, déjela fija para comparar otros ajustes de forma justa.",
   "bottom_bar_summary_tooltip": "Chapas usadas / piezas sin colocar / aprovechamiento del material para el mejor resultado actual - sigue visible incluso con esta barra contraída.",

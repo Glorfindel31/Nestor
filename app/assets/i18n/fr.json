@@ -225,6 +225,8 @@
   "max_threads_label": "THREADS CPU MAX",
   "max_threads_hint": "Cet ordinateur en a {cores}. 0 les utilise tous.",
   "max_threads_tooltip": "Combien de cœurs du processeur le programme a le droit d'utiliser en même temps pendant sa recherche d'un bon remplissage. 0 = utiliser tous les cœurs de votre ordinateur (le plus rapide). Mettez un nombre plus bas pour laisser du processeur libre à d'autres programmes pendant l'exécution.",
+  "curve_simplify_label": "DÉTAIL DES COURBES (mm)",
+  "curve_simplify_tooltip": "Le degré d'arrondi des courbes que le nesting peut appliquer pendant sa recherche, en mm. Plus la valeur est grande, plus c'est rapide sur les jobs avec beaucoup de pièces courbes ou complexes, mais les pièces peuvent finir un peu plus éloignées que l'espacement (jamais plus proches : le résultat final est toujours revérifié sur les courbes exactes). 0,1 est la valeur par défaut et ne fait mesurablement rien perdre. Essayez 0,3 sur un gros job courbe ; 0 utilise les contours exacts (le plus lent).",
   "seed_label": "GRAINE",
   "seed_tooltip": "Point de départ de l'aléatoire de la recherche (ordre et rotations des tentatives initiales, chaque choix de mutation/croisement à chaque tour). La même graine avec tout le reste identique reproduit toujours exactement le même résultat - changez-la pour échantillonner un autre point de départ aléatoire, gardez-la fixe pour comparer honnêtement d'autres réglages.",
   "bottom_bar_summary_tooltip": "Tôles utilisées / pièces non placées / taux d'utilisation de la matière pour le meilleur résultat actuel - reste visible même quand cette barre est repliée.",

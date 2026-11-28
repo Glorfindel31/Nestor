@@ -40,7 +40,7 @@ OPTIONS:
     --kerf MM          cut width; adds to both of the above (default 0)
     --small-centre MM  keep parts smaller than MM off the sheet edge (default off)
     --rotations N      angles tried per part (default 4)
-    --generations N    GA generations (default 2)
+    --generations N    GA generations (default 1)
     --population N     GA population (default 4)
     --runs N           escalating attempts (default 1)
     --threads N        cap CPU threads (default 0 = every core)
@@ -48,6 +48,8 @@ OPTIONS:
     --placement TYPE   gravity|box|convexhull|tightfit|gravitytightfit|gravitycorrective
                        (default tightfit)
     --tolerance MM     curve tessellation tolerance on import (default 0.3)
+    --curve-simplify MM  how far the nest may round off curves (default 0.1,
+                       0 = exact); the audit re-checks on the exact curves
     --svg-unit UNIT    mm|cm|m|px - what one SVG user unit means
     --out FILE         write the result; format from the extension (.dxf/.svg/.pdf)
     --unplaced         include never-placed parts in the export
@@ -111,6 +113,7 @@ impl Default for Options {
                 mutation_rate: 10.0,
                 dominant_part_area_threshold: nesting::placement::DEFAULT_DOMINANT_PART_AREA_THRESHOLD,
                 curve_tolerance: 0.3,
+                curve_simplify: geometry::clearance::DEFAULT_CURVE_SIMPLIFY,
                 generations: 1,
                 margin: 0.0,
                 spacing: 0.0,
@@ -166,6 +169,7 @@ fn parse_args() -> Result<Option<Options>, String> {
             "--threads" => opts.config.max_threads = number(&value("--threads")?, "--threads")?,
             "--seed" => opts.config.seed = number(&value("--seed")?, "--seed")?,
             "--tolerance" => opts.config.curve_tolerance = number(&value("--tolerance")?, "--tolerance")?,
+            "--curve-simplify" => opts.config.curve_simplify = number(&value("--curve-simplify")?, "--curve-simplify")?,
             "--placement" => opts.config.placement_type = placement_type(&value("--placement")?)?,
             "--svg-unit" => opts.svg_unit = Some(value("--svg-unit")?),
             "--out" => opts.out = Some(value("--out")?),

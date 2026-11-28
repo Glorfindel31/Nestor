@@ -415,6 +415,10 @@ pub struct NestConfigDto {
     pub dominant_part_area_threshold: f64,
     #[serde(default = "default_curve_tolerance")]
     pub curve_tolerance: f64,
+    /// How far the nest may coarsen a part's padded outline (mm), see
+    /// `geometry::clearance::pad_part_polygon_with`. 0 = exact outlines.
+    #[serde(default = "default_curve_simplify")]
+    pub curve_simplify: f64,
     pub generations: usize,
     /// Minimum clearance between a part and the sheet's true edge. Applied
     /// via `geometry::clearance::prepare_sheet` - see that module's doc
@@ -624,6 +628,10 @@ fn default_small_size() -> f64 {
 
 fn default_dominant_part_area_threshold() -> f64 {
     nesting::placement::DEFAULT_DOMINANT_PART_AREA_THRESHOLD
+}
+
+fn default_curve_simplify() -> f64 {
+    geometry::clearance::DEFAULT_CURVE_SIMPLIFY
 }
 
 fn default_curve_tolerance() -> f64 {

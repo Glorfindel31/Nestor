@@ -225,6 +225,8 @@
   "max_threads_label": "MAX CPU THREADS",
   "max_threads_hint": "This computer has {cores}. 0 uses all of them.",
   "max_threads_tooltip": "How many CPU cores the program is allowed to use at once while it searches for a good packing. 0 = use every core your computer has (fastest). Set a lower number to leave some CPU free for other programs while it runs.",
+  "curve_simplify_label": "NEST CURVE DETAIL (mm)",
+  "curve_simplify_tooltip": "How much the nest may round off curves while it searches, in mm. Bigger is faster on jobs with many curved or complex parts, but parts can end up slightly further apart than the spacing (never closer: the finished nest is always re-checked against the exact curves). 0.1 is the default and loses nothing measurable. Try 0.3 on a big curved job; 0 uses the exact outlines (slowest).",
   "seed_label": "SEED",
   "seed_tooltip": "Starting point for the search's randomness (initial attempt order/rotations, every mutation/breeding choice across every round). The same seed with the same everything else always reproduces the exact same result - change it to sample a different random starting point, keep it fixed to compare other settings fairly.",
   "bottom_bar_summary_tooltip": "Sheets used / parts unplaced / material utilisation for the current best result - stays visible even while this bar is collapsed.",

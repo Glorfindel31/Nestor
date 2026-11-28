@@ -203,19 +203,33 @@ pub fn prepare_sheet(sheet: &[Point], margin: f64, spacing: f64) -> Option<Vec<P
 /// exact rectangular part skips Clipper2 entirely - see
 /// `offset_rectangle_exact`.
 pub fn prepare_part(part_outer: &[Point], spacing: f64) -> Option<Vec<Point>> {
+    prepare_part_with(part_outer, spacing, DEFAULT_CURVE_SIMPLIFY)
+}
+
+/// `prepare_part` with the coarsening ceiling given (mm, see
+/// `simplification_slack`); `0.0` is the exact `spacing / 2` buffer of the
+/// true curves.
+pub fn prepare_part_with(part_outer: &[Point], spacing: f64, curve_simplify: f64) -> Option<Vec<Point>> {
     let exact = offset_clearance(part_outer, spacing / 2.0)?;
     // **Capped by the buffer itself, so zero spacing stays a true no-op** - at
     // `spacing == 0` a part must come back exactly as it went in.
-    let slack = simplification_slack(part_outer).min(spacing / 2.0);
+    let slack = simplification_slack(part_outer, curve_simplify).min(spacing / 2.0);
     if slack <= 0.0 || exact.len() < SIMPLIFY_ABOVE {
         return Some(exact);
     }
     // Douglas-Peucker moves a vertex by at most its tolerance, so simplifying
-    // by exactly the slack we over-offset by lands somewhere between the true
-    // buffer and the over-grown one - never inside the true buffer. Outward is
-    // the safe direction: a part that thinks it is slightly bigger than it is
-    // can only refuse a placement, never allow an overlap.
-    let Some(padded) = offset_clearance(part_outer, spacing / 2.0 + slack) else { return Some(exact) };
+    // the over-grown outline lands between the true buffer and the over-grown
+    // one - never inside the true buffer. Outward is the safe direction: a
+    // part that thinks it is slightly bigger than it is can only refuse a
+    // placement, never allow an overlap. **Grown by the slack / `DP_SHARE`,
+    // thinned by the slack:** grown and thinned by the same amount, a concave
+    // corner leaked 0.0004 mm2 inside the true buffer at slack 0.3 (the
+    // containment test below sweeps every slack the setting allows). The
+    // margin closes that without the union that used to, which cost 10s of a
+    // 60s job - and growing more rather than thinning less keeps the point
+    // count the thinning exists for.
+    const DP_SHARE: f64 = 0.8;
+    let Some(padded) = offset_clearance(part_outer, spacing / 2.0 + slack / DP_SHARE) else { return Some(exact) };
     let simplified = simplify(&padded, Some(slack), true);
     // If it did not actually shed vertices, the exact buffer is strictly
     // better - same cost, no over-growth.
@@ -243,13 +257,27 @@ fn grow_circle(circle: Option<Circle>, delta: f64) -> Option<Circle> {
 /// once offset, so those are cleared on everything that changed. At
 /// `spacing == 0.0` the part comes back unchanged.
 pub fn pad_part_polygon(part: &LayeredPolygon, spacing: f64) -> Option<LayeredPolygon> {
+    pad_part_polygon_with(part, spacing, DEFAULT_CURVE_SIMPLIFY)
+}
+
+/// `pad_part_polygon` on the true curves, no coarsening: what the final
+/// check (`audit`) measures spacing against. The nest's own coarsened
+/// outline always contains this one, so a nest can only pass it.
+pub fn pad_part_polygon_exact(part: &LayeredPolygon, spacing: f64) -> Option<LayeredPolygon> {
+    pad_part_polygon_with(part, spacing, 0.0)
+}
+
+/// `pad_part_polygon` with the coarsening ceiling given - the job's
+/// `curve_simplify` setting. Everything that places parts (nest, repack, the
+/// drag check) must pass the same value, so they agree on what fits.
+pub fn pad_part_polygon_with(part: &LayeredPolygon, spacing: f64, curve_simplify: f64) -> Option<LayeredPolygon> {
     if spacing == 0.0 {
         return Some(part.clone());
     }
-    let points = prepare_part(&part.points, spacing)?;
+    let points = prepare_part_with(&part.points, spacing, curve_simplify)?;
     let mut children = Vec::new();
     for hole in &part.children {
-        let islands: Vec<LayeredPolygon> = hole.children.iter().filter_map(|island| pad_part_polygon(island, spacing)).collect();
+        let islands: Vec<LayeredPolygon> = hole.children.iter().filter_map(|island| pad_part_polygon_with(island, spacing, curve_simplify)).collect();
         let rings = offset_rings(&hole.points, -spacing / 2.0);
         // A round hole stays round, just smaller - kept so `inner_nfp`'s
         // disk-in-disk fast path still fires, now at the padded radii. (It
@@ -314,15 +342,25 @@ const SIMPLIFY_ABOVE: usize = 32;
 /// millimetres, but it would be a fifth of a half-millimetre part - so it is
 /// also capped at half a percent of the part's own shorter side. Parts that
 /// small are dominated by their own kerf anyway.
-fn simplification_slack(part_outer: &[Point]) -> f64 {
-    /// The most a padded outline is allowed to drift from its true offset.
-    const MAX_SLACK: f64 = 0.1;
-    /// ...and the least, so a degenerate bounding box cannot drive it to zero
-    /// and reinstate the full vertex count.
+fn simplification_slack(part_outer: &[Point], max_slack: f64) -> f64 {
+    /// The least, so a degenerate bounding box cannot drive it to zero and
+    /// reinstate the full vertex count.
     const MIN_SLACK: f64 = 0.01;
-    let Some(bounds) = get_polygon_bounds(part_outer) else { return MIN_SLACK };
-    (bounds.width.min(bounds.height) * 0.005).clamp(MIN_SLACK, MAX_SLACK)
+    if max_slack <= 0.0 {
+        return 0.0;
+    }
+    let Some(bounds) = get_polygon_bounds(part_outer) else { return MIN_SLACK.min(max_slack) };
+    (bounds.width.min(bounds.height) * 0.005).clamp(MIN_SLACK.min(max_slack), max_slack)
 }
+
+/// The default ceiling on `simplification_slack` (mm), and the job setting's
+/// default (`curve_simplify`). Measured 2026-11-28: 0.3 made a 182-part
+/// sheet-metal job 2x faster at the same sheets, but cost `ref` (interlocked
+/// triangles at spacing 6) a sheet, 13 -> 14 - so the default stays at 0.1
+/// and the coarser setting is the operator's call, per job. Clearance grows
+/// by at most 5x this at a sharp spot, and `audit` re-checks spacing on the
+/// exact curves (`pad_part_polygon_exact`), so it cannot hide a shortfall.
+pub const DEFAULT_CURVE_SIMPLIFY: f64 = 0.1;
 
 #[cfg(test)]
 mod tests {
@@ -344,6 +382,20 @@ mod tests {
     /// So this compares against a buffer built independently, straight from
     /// `offset_round`, and asserts nothing of it pokes outside what
     /// `prepare_part` returned.
+    /// The final check's outline is the true buffer, not the coarse one.
+    #[test]
+    fn the_exact_pad_skips_the_coarsening() {
+        let ellipse: Vec<Point> = (0..240).map(|i| {
+            let t = f64::from(i) / 240.0 * std::f64::consts::TAU;
+            Point::new(150.0 + 120.0 * t.cos(), 150.0 + 95.0 * t.sin())
+        }).collect();
+        let part = LayeredPolygon::new(ellipse.clone(), "0".into(), None);
+        let exact = pad_part_polygon_exact(&part, 6.5).unwrap();
+        let coarse = pad_part_polygon(&part, 6.5).unwrap();
+        assert_eq!(exact.points, offset_clearance(&ellipse, 3.25).unwrap());
+        assert!(coarse.points.len() < exact.points.len(), "{} vs {}", coarse.points.len(), exact.points.len());
+    }
+
     #[test]
     fn a_prepared_part_always_contains_the_exact_spacing_buffer() {
         let shapes: Vec<(&str, Vec<Point>)> = vec![
@@ -372,9 +424,10 @@ mod tests {
             }).collect()),
         ];
 
+        // Every ceiling the job setting allows, not only the default.
         for (name, shape) in &shapes {
-            for spacing in [0.0, 1.0, 5.0, 12.0] {
-                let prepared = prepare_part(shape, spacing).unwrap_or_else(|| panic!("{name} at spacing {spacing} should offset"));
+            for (spacing, ceiling) in [0.0, 1.0, 5.0, 12.0].into_iter().flat_map(|s| [0.1, 0.3, 0.5, 1.0].map(move |c| (s, c))) {
+                let prepared = prepare_part_with(shape, spacing, ceiling).unwrap_or_else(|| panic!("{name} at spacing {spacing} should offset"));
                 // The exact buffer, built without going through prepare_part.
                 let exact = crate::clipper::offset_round(shape, spacing / 2.0);
                 let outside = crate::clipper::difference_polygons(&exact, std::slice::from_ref(&prepared), clipper2::FillRule::NonZero)
@@ -382,7 +435,7 @@ mod tests {
                 let leaked: f64 = outside.iter().map(|r| polygon_area(r).abs()).sum();
                 assert!(
                     leaked < 1e-6,
-                    "{name} at spacing {spacing}: {leaked:.6} sq mm of the exact buffer falls outside the prepared outline - parts could be placed closer than the spacing allows"
+                    "{name} at spacing {spacing}, curve simplify {ceiling}: {leaked:.6} sq mm of the exact buffer falls outside the prepared outline - parts could be placed closer than the spacing allows"
                 );
             }
         }

@@ -277,6 +277,9 @@ pub struct ConfigForm {
     /// in the web UI - it governs how finely arcs are tessellated on import
     /// *and* is sent along with the run.
     pub curve_tolerance: f64,
+    /// How far the nest may round off curves (mm) - `NestConfigDto::
+    /// curve_simplify`. Advanced panel.
+    pub curve_simplify: f64,
     /// How the four search knobs grow on each successive run. See
     /// `dto::RunScales` for why only those four have one.
     pub scales: RunScales,
@@ -336,6 +339,7 @@ impl Default for ConfigForm {
             small_centre: false,
             small_size: 50.0,
             curve_tolerance: 0.3,
+            curve_simplify: geometry::clearance::DEFAULT_CURVE_SIMPLIFY,
             scales: RunScales::default(),
         }
     }
@@ -388,6 +392,7 @@ impl ConfigForm {
             mutation_rate: self.mutation_rate,
             dominant_part_area_threshold: self.dominant_threshold,
             curve_tolerance: self.curve_tolerance,
+            curve_simplify: self.curve_simplify,
             generations: self.generations,
             margin: self.margin,
             spacing: self.spacing,
@@ -410,6 +415,7 @@ impl ConfigForm {
         self.mutation_rate = d.mutation_rate;
         self.dominant_threshold = d.dominant_part_area_threshold;
         self.curve_tolerance = d.curve_tolerance;
+        self.curve_simplify = d.curve_simplify;
         self.generations = d.generations;
         self.margin = d.margin;
         self.spacing = d.spacing;
@@ -432,13 +438,14 @@ impl ConfigForm {
     /// field. Without it an empty numeric input becomes a `NaN` that the
     /// engine rejects with a far less actionable message.
     pub fn first_nan_field(&self) -> Option<&'static str> {
-        let checks: [(&'static str, f64); 9] = [
+        let checks: [(&'static str, f64); 10] = [
             ("cfg_margin", self.margin),
             ("cfg_spacing", self.spacing),
             ("cfg_kerf", self.kerf),
             ("cfg_mutation", self.mutation_rate),
             ("cfg_dominant", self.dominant_threshold),
             ("tolerance_label", self.curve_tolerance),
+            ("curve_simplify_label", self.curve_simplify),
             ("cfg_rotations", self.rotations as f64),
             ("cfg_population", self.population_size as f64),
             ("cfg_generations", self.generations as f64),

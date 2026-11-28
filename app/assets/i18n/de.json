@@ -225,6 +225,8 @@
   "max_threads_label": "MAX. CPU-THREADS",
   "max_threads_hint": "Dieser Rechner hat {cores}. 0 nutzt alle.",
   "max_threads_tooltip": "Wie viele CPU-Kerne das Programm gleichzeitig nutzen darf, während es nach einer guten Packung sucht. 0 = jeden Kern des Rechners nutzen (am schnellsten). Setzen Sie eine kleinere Zahl, um während des Laufs CPU für andere Programme frei zu lassen.",
+  "curve_simplify_label": "KURVEN-DETAIL (mm)",
+  "curve_simplify_tooltip": "Wie stark das Nesting Kurven während der Suche glätten darf, in mm. Größer ist auf Aufträgen mit vielen gekrümmten oder komplexen Teilen schneller, aber Teile können etwas weiter auseinander liegen als der Abstand (nie näher: das fertige Nest wird immer gegen die exakten Kurven nachgeprüft). 0,1 ist der Standardwert und verliert messbar nichts. Probieren Sie 0,3 bei einem großen Auftrag mit Kurven; 0 verwendet die exakten Konturen (am langsamsten).",
   "seed_label": "STARTWERT",
   "seed_tooltip": "Ausgangspunkt für den Zufall der Suche (Reihenfolge und Drehungen der ersten Versuche, jede Mutations-/Kreuzungsentscheidung in jeder Runde). Derselbe Startwert bei sonst gleichen Einstellungen liefert immer exakt dasselbe Ergebnis - ändern Sie ihn, um einen anderen Zufallsstart zu probieren, halten Sie ihn fest, um andere Einstellungen fair zu vergleichen.",
   "bottom_bar_summary_tooltip": "Benutzte Tafeln / nicht platzierte Teile / Materialausnutzung des aktuell besten Ergebnisses - bleibt auch bei eingeklappter Leiste sichtbar.",

@@ -164,6 +164,10 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
     // them". Above the real count the setting only ever costs time - see
     // `commands::effective_threads`, which clamps the same way for a config
     // saved before this cap existed.
+    // The one knob that trades fit for speed on curved jobs, so it says so
+    // in its tooltip; the audit re-checks every result on the exact curves.
+    shell::number_row(ui, t("curve_simplify_label"), t("curve_simplify_tooltip"), &mut app.cfg.curve_simplify, 0.01, 0.0..=2.0);
+
     let cores = std::thread::available_parallelism().map_or(256, std::num::NonZeroUsize::get);
     shell::number_row(ui, t("max_threads_label"), t("max_threads_tooltip"), &mut app.cfg.max_threads, 0.1, 0..=cores);
     ui.label(RichText::new(super::i18n::tv(lang, "max_threads_hint", &[("cores", &cores.to_string())])).color(theme::DIM()).small());
