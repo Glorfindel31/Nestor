@@ -215,6 +215,25 @@ pub fn difference_polygons(
 /// original does inline. Returns `None` for degenerate input or if Clipper2
 /// produces no solution.
 pub fn outer_nfp(a: &[Point], b: &[Point]) -> Option<Vec<Point>> {
+    // keep the most-negative-signed-area loop (the solid outer ring), same
+    // convention `simplify_polygon`'s offset-selection and offset-shell
+    // re-merge steps use
+    let mut best: Option<(Vec<Point>, f64)> = None;
+    for candidate in contact_band(a, b)? {
+        let area = polygon_area(&candidate);
+        if best.as_ref().is_none_or(|(_, best_area)| area < *best_area) {
+            best = Some((candidate, area));
+        }
+    }
+    best.map(|(nfp, _)| nfp)
+}
+
+/// Every position of `b`'s reference point (`b[0]`) at which `b`'s outline
+/// touches or crosses `a`'s: `a ⊖ b` taken edge against edge, *all* of
+/// Clipper2's rings kept, holes included. `outer_nfp` is this band's outer
+/// ring; `inner_nfp`'s general case is its container minus this band.
+/// `None` for degenerate input or an empty solution.
+pub fn contact_band(a: &[Point], b: &[Point]) -> Option<Vec<Vec<Point>>> {
     if a.len() < 3 || b.len() < 3 {
         return None;
     }
@@ -222,32 +241,20 @@ pub fn outer_nfp(a: &[Point], b: &[Point]) -> Option<Vec<Point>> {
     let a_paths: ClipperPaths = vec![to_raw_path(a)].into();
     let b_pattern: clipper2::Path<DeepnestScale> = to_raw_path(b).into();
 
-    let solution = from_paths(clipper2::minkowski_diff(b_pattern, a_paths, true));
+    let mut solution = from_paths(clipper2::minkowski_diff(b_pattern, a_paths, true));
     if solution.is_empty() {
         return None;
     }
 
-    // keep the most-negative-signed-area loop (the solid outer ring), same
-    // convention `simplify_polygon`'s offset-selection and offset-shell
-    // re-merge steps use
-    let mut best: Option<(Vec<Point>, f64)> = None;
-    for candidate in solution {
-        let area = polygon_area(&candidate);
-        if best.as_ref().is_none_or(|(_, best_area)| area < *best_area) {
-            best = Some((candidate, area));
-        }
-    }
-    let (mut nfp, _) = best?;
-
     // the Minkowski difference is computed with B effectively at its own
     // local origin; translate back to B's actual reference point (B[0])
     let b0 = b[0];
-    for p in &mut nfp {
+    for p in solution.iter_mut().flatten() {
         p.x += b0.x;
         p.y += b0.y;
     }
 
-    Some(nfp)
+    Some(solution)
 }
 
 #[cfg(test)]

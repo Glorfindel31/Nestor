@@ -2,26 +2,26 @@
 //! priority chain for computing where a part `b` can be placed inside a
 //! container `a` (sheet, or a hole another part is nesting inside).
 //!
-//! **The general fallback is "the one piece of the whole project with no
-//! existing correct reference to copy"** (per the plan) - the Electron app's
-//! own general-case implementation shells out to a confirmed-buggy native
-//! addon (`addon.calculateNFP`), reached via an artificial "frame trick"
-//! (wrapping `a` in a big rectangle with `a` as the frame's hole, purely to
-//! fit the addon's API shape). This port does **not** replicate that frame
-//! trick - it isn't needed here. `geometry::nfp::no_fit_polygon` already
-//! supports orbiting `b` *inside* `a` directly (`inside: true`), faithfully
-//! ported from `geometryutil.js` in Phase 1; that's the real algorithm the
-//! frame-trick-plus-addon was standing in for. This module composes that
-//! with the already-ported Minkowski-based `outer_nfp` (for subtracting each
-//! of `a`'s holes as collision obstacles) - a from-scratch solution built
-//! from already-correct pieces, not a port of the addon's approach.
+//! **The general fallback is a Minkowski difference, not an orbit.** The
+//! Electron app reached a buggy native addon through a "frame trick"; the
+//! first port orbited `b` inside `a` (`nfp::no_fit_polygon`, `inside: true`)
+//! instead. That was correct but cost ~6.7s per call on `curvy.dxf` (a
+//! 303-point part against a 207-point hole) - 95% of that job's run. Now:
+//! `b` fits at a position exactly when its reference point `b[0]` is inside
+//! `a` and its outline does not touch `a`'s. `clipper::contact_band` is the
+//! set of positions where the outlines touch, so the fit region is `a` minus
+//! that band (minus each of `a`'s own holes as an obstacle, as before). A
+//! `b` whose outline clears `a`'s and whose `b[0]` is inside `a` is wholly
+//! inside, because a connected shape cannot be partly in and partly out
+//! without its outline crossing. One limit: an exact fit (a region of zero
+//! area) comes back as no fit, where the orbit could return a single point.
 
 use clipper2::FillRule;
 
 use crate::circular_nfp::fast_fit_disk;
-use crate::clipper::{difference_polygons, outer_nfp};
+use crate::clipper::{contact_band, difference_polygons, outer_nfp};
 use crate::dxf_import::{tessellate_circle, LayeredPolygon};
-use crate::nfp::{no_fit_polygon, no_fit_polygon_rectangle};
+use crate::nfp::no_fit_polygon_rectangle;
 use crate::point::Point;
 use crate::polygon::{get_polygon_bounds, polygon_area};
 
@@ -72,31 +72,14 @@ pub fn inner_nfp(a: &LayeredPolygon, b: &LayeredPolygon, curve_tolerance: f64) -
         }
     }
 
-    // General fallback: orbit b inside a's own outer boundary, then
-    // subtract each of a's holes as a collision obstacle.
-    let mut a_outer = a.points.clone();
-    let mut b_pts = b.points.clone();
-    let fit_regions = no_fit_polygon(&mut a_outer, &mut b_pts, true, true)?;
-    if fit_regions.is_empty() {
-        return None;
-    }
-    if a.children.is_empty() {
-        return Some(fit_regions);
-    }
-
-    let mut hole_nfps: Vec<Vec<Point>> = Vec::new();
-    for hole in &a.children {
-        if let Some(h) = outer_nfp(&hole.points, &b.points) {
-            hole_nfps.push(h);
-        }
-    }
-    if hole_nfps.is_empty() {
-        return Some(fit_regions);
-    }
-
-    match difference_polygons(&fit_regions, &hole_nfps, FillRule::NonZero) {
-        Ok(result) if !result.is_empty() => Some(result),
-        _ => Some(fit_regions),
+    // General fallback: `a` minus every position where the outlines touch,
+    // minus every position where `b` would sit over one of `a`'s holes. See
+    // the module doc for why that is exactly the fit region.
+    let mut obstacles = contact_band(&a.points, &b.points)?;
+    obstacles.extend(a.children.iter().filter_map(|hole| outer_nfp(&hole.points, &b.points)));
+    match difference_polygons(std::slice::from_ref(&a.points), &obstacles, FillRule::NonZero) {
+        Ok(fit) if !fit.is_empty() => Some(fit),
+        _ => None,
     }
 }
 
@@ -146,6 +129,37 @@ mod tests {
 
         let result = inner_nfp(&a, &b, 0.1).expect("small square should fit somewhere inside the container");
         assert!(!result.is_empty());
+    }
+
+    fn l_shape(size: f64, arm: f64) -> Vec<Point> {
+        vec![Point::new(0.0, 0.0), Point::new(size, 0.0), Point::new(size, arm), Point::new(arm, arm), Point::new(arm, size), Point::new(0.0, size)]
+    }
+
+    fn total_area(regions: &[Vec<Point>]) -> f64 {
+        regions.iter().map(|r| polygon_area(r)).sum::<f64>().abs()
+    }
+
+    /// Worked by hand: a 2x2 square's corner inside a 20-wide L with 10-wide
+    /// arms ranges over [0,18]x[0,8] and [0,8]x[0,18], overlapping in 8x8.
+    #[test]
+    fn general_fallback_gives_the_exact_region_in_a_concave_container() {
+        let a = LayeredPolygon::new(l_shape(20.0, 10.0), "0".into(), None);
+        let b = square_layered(0.0, 0.0, 2.0);
+        let fit = inner_nfp(&a, &b, 0.1).expect("fits");
+        assert!((total_area(&fit) - (18.0 * 8.0 * 2.0 - 64.0)).abs() < 1e-6, "area {}", total_area(&fit));
+    }
+
+    /// The orbit this replaced, as the reference: a concave part inside a
+    /// concave container must give the same fit region either way.
+    #[test]
+    fn general_fallback_matches_the_orbiting_nfp() {
+        let mut a_pts = l_shape(30.0, 14.0);
+        let mut b_pts: Vec<Point> = l_shape(6.0, 2.0).iter().map(|p| Point::new(p.x + 3.0, p.y + 4.0)).collect();
+        let a = LayeredPolygon::new(a_pts.clone(), "0".into(), None);
+        let b = LayeredPolygon::new(b_pts.clone(), "0".into(), None);
+        let new = inner_nfp(&a, &b, 0.1).expect("fits");
+        let old = crate::nfp::no_fit_polygon(&mut a_pts, &mut b_pts, true, true).expect("orbit fits");
+        assert!((total_area(&new) - total_area(&old)).abs() < 1e-6, "minkowski {} vs orbit {}", total_area(&new), total_area(&old));
     }
 
     #[test]
