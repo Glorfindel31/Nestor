@@ -247,6 +247,11 @@ impl Bounds {
 /// panel, and the cleanup threshold is a "blank means off" text field), and
 /// because a half-typed number must be allowed to exist here without being
 /// a valid config yet.
+/// Generations when CONFIGURE's SEARCH HARDER is on (off is 1). Measured:
+/// 6 generations cost ~1.4x on the 800-part row and never saved a sheet on
+/// the bench board, so this is for the odd irregular job, not a default.
+pub const SEARCH_HARDER_GENERATIONS: usize = 6;
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct ConfigForm {
     pub margin: f64,
@@ -403,24 +408,20 @@ impl ConfigForm {
         }
     }
 
+    /// Restores only what CONFIGURE shows. The search knobs the window no
+    /// longer has (runs, population, placement type, seed, ...) stay at
+    /// `Default`, so a config saved before they were removed cannot keep
+    /// steering the nest from a setting nobody can see or change. Generations
+    /// is read as the SEARCH HARDER switch: an old saved `2` means off.
     pub fn from_dto(&mut self, d: &NestConfigDto) {
-        self.placement_type = d.placement_type;
         self.rotations = d.rotations;
-        self.population_size = d.population_size;
-        self.mutation_rate = d.mutation_rate;
-        self.dominant_threshold = d.dominant_part_area_threshold;
         self.curve_tolerance = d.curve_tolerance;
-        self.generations = d.generations;
+        self.generations = if d.generations >= SEARCH_HARDER_GENERATIONS { SEARCH_HARDER_GENERATIONS } else { 1 };
         self.margin = d.margin;
         self.spacing = d.spacing;
         self.kerf = d.kerf;
-        self.max_threads = d.max_threads;
-        self.seed = d.seed;
         self.small_centre = d.small_centre;
         self.small_size = d.small_size;
-        self.runs = d.runs;
-        self.cleanup_threshold = d.cleanup_threshold_percent.map(|v| v.to_string()).unwrap_or_default();
-        self.scales = d.scales;
         // `mirror` is deliberately NOT restored - it always starts off.
         // A flip setting that quietly survives into a session where the
         // material *does* have a side (grain, coating, printed face)
@@ -561,6 +562,24 @@ mod tests {
         f.from_dto(&saved);
         assert_eq!(f.spacing, 6.5, "ordinary fields must round-trip");
         assert!(!f.mirror, "mirror must always start off, however it was saved");
+    }
+
+    /// A config saved while the search knobs were still in the window must
+    /// not keep driving the nest from settings nobody can see.
+    #[test]
+    fn loading_a_saved_config_drops_the_hidden_search_knobs() {
+        let mut saved = ConfigForm::default().to_dto();
+        saved.generations = 2;
+        saved.seed = 7;
+        saved.runs = 3;
+        saved.population_size = 12;
+        let mut f = ConfigForm::default();
+        f.from_dto(&saved);
+        assert_eq!(f.generations, 1, "the old default of 2 reads as SEARCH HARDER off");
+        assert_eq!((f.seed, f.runs, f.population_size), (0, 1, 4));
+        saved.generations = SEARCH_HARDER_GENERATIONS;
+        f.from_dto(&saved);
+        assert_eq!(f.generations, SEARCH_HARDER_GENERATIONS);
     }
 
     #[test]

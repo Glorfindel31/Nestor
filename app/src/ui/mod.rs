@@ -214,7 +214,6 @@ pub struct App {
     /// newest last. Cleared by any *new* edit, which is what stops a redo
     /// from restoring a result that no longer follows from what is on screen.
     redo_stack: Vec<Snapshot>,
-    advanced_open: bool,
 
     // ---- run ----
     running: bool,
@@ -386,7 +385,6 @@ impl App {
             console_open: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            advanced_open: false,
             running: false,
             live: None,
             live_ghost: None,
@@ -1213,7 +1211,6 @@ impl App {
                 // that are locked anyway.
                 self.shapes_collapsed = true;
                 self.settings_open = false;
-                self.advanced_open = false;
                 self.console.log(console::Kind::Run, "nest started");
             }
             Err(e) => self.run_status.err(e),
