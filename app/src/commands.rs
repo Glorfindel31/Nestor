@@ -1620,7 +1620,11 @@ pub fn run_nest_with_progress(
     let best = if best.placements.is_empty() {
         best
     } else {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // 200ms, was 2s. Measured 2026-11-28 on the whole bench board: the
+        // pass ran into the 2s cap on the 800-part row (45% of the run) and
+        // saved zero sheets on every row at any budget; 200ms gives the same
+        // sheets everywhere. It only shifts the last sheet's offcut a little.
+        let deadline = Instant::now() + Duration::from_millis(200);
         let refined = refine_consolidation(best.placements, &parts_by_id, &shape_ids, &sheets, &placement_config, deadline, &cache);
         if refined.changed {
             let totals = recompute_totals(&refined.allplacements, &parts_by_id, &sheets);

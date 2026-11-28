@@ -307,7 +307,7 @@ impl Default for ConfigForm {
         //                         31 - but 2 is job-specific luck, and 4 is
         //                         what holds across the whole benchmark board)
         // - `population` 6 -> 4:  free either way
-        // - `generations` 5 -> 2: free either way (1 generation at population
+        // - `generations` 5 -> 1: free either way (1 generation at population
         //                         2 finds the same 31 sheets as 3 at 5)
         // - `curve_tolerance` 0.1 -> 0.3: 2.7x faster with identical sheet
         //                         counts and marginally better utilisation;
@@ -329,7 +329,7 @@ impl Default for ConfigForm {
             rotations: 4,
             population_size: 4,
             mutation_rate: 10.0,
-            generations: 2,
+            generations: 1,
             dominant_threshold: 0.9,
             max_threads: 0,
             seed: 0,

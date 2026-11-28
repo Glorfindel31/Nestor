@@ -111,7 +111,7 @@ impl Default for Options {
                 mutation_rate: 10.0,
                 dominant_part_area_threshold: nesting::placement::DEFAULT_DOMINANT_PART_AREA_THRESHOLD,
                 curve_tolerance: 0.3,
-                generations: 2,
+                generations: 1,
                 margin: 0.0,
                 spacing: 0.0,
                 kerf: 0.0,
