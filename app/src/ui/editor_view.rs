@@ -76,6 +76,7 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
     let holding_word = app.t("editor_holding").to_string();
     let tray_word = app.t("editor_tray").to_string();
     let sheet_word = app.t("editor_sheet").to_string();
+    let tray_empty_text = app.t("editor_tray_empty").to_string();
 
     let held = app.editor.held;
     let busy = app.editor.pending.is_some();
@@ -102,17 +103,21 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
     let parts_by_id = &app.parts_by_id;
     let frame = egui::Frame::default().fill(theme::WELL()).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
         ui.set_min_height(80.0);
-        ui.horizontal_wrapped(|ui| {
-            for &id in &tray_ids {
-                let Some(poly) = parts_by_id.get(&id) else { continue };
-                let colour = (held.map(|h| h.id) == Some(id)).then(theme::ACCENT);
-                let resp = canvas::thumbnail(ui, poly, 64.0, colour);
-                let clicked = ui.interact(resp.rect, egui::Id::new(("tray", id)), egui::Sense::click()).clicked();
-                if clicked {
-                    action = Some(Action::Pick(Origin::Tray, id));
+        if tray_ids.is_empty() {
+            ui.label(egui::RichText::new(&tray_empty_text).color(theme::DIM()));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for &id in &tray_ids {
+                    let Some(poly) = parts_by_id.get(&id) else { continue };
+                    let colour = (held.map(|h| h.id) == Some(id)).then(theme::ACCENT);
+                    let resp = canvas::thumbnail(ui, poly, 64.0, colour);
+                    let clicked = ui.interact(resp.rect, egui::Id::new(("tray", id)), egui::Sense::click()).clicked();
+                    if clicked {
+                        action = Some(Action::Pick(Origin::Tray, id));
+                    }
                 }
-            }
-        });
+            });
+        }
     });
     let thumb_clicked = action.is_some();
     if !thumb_clicked && !busy {
@@ -124,19 +129,24 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
-    // SHEETS, one per row, each as big as the window allows: the whole point
-    // of a separate window is room, and a fixed small box made zoom the only
-    // way to see a part - Ctrl+scroll still zooms past this.
+    // SHEETS flow across and wrap, each as tall as the window allows (height
+    // is the budget; width is only capped), so several fit side by side. The
+    // whole point of a separate window is room, and a fixed small box made
+    // zoom the only way to see a part - Ctrl+scroll still zooms past this.
     ui.separator();
     let budget = egui::vec2(ui.available_width() - 24.0, (ui.available_height() - 40.0).max(300.0));
     let views = &mut app.editor.views;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for (i, (pl, sheet)) in placements.iter().zip(sheets.iter()).enumerate() {
-            let Some(sheet) = sheet else { continue };
-            ui.label(format!("{} {}", sheet_word, i + 1));
-            sheet_canvas(ui, views, parts_by_id, i, pl, sheet, held, busy, budget, &mut action);
-            ui.add_space(12.0);
-        }
+        ui.horizontal_wrapped(|ui| {
+            for (i, (pl, sheet)) in placements.iter().zip(sheets.iter()).enumerate() {
+                let Some(sheet) = sheet else { continue };
+                ui.vertical(|ui| {
+                    ui.label(format!("{} {}", sheet_word, i + 1));
+                    sheet_canvas(ui, views, parts_by_id, i, pl, sheet, held, busy, budget, &mut action);
+                    ui.add_space(12.0);
+                });
+            }
+        });
     });
 
     match action {

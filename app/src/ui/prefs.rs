@@ -24,7 +24,10 @@
 pub struct Prefs {
     pub lang: super::i18n::Lang,
     pub scale: Scale,
-    /// Which visual world the app wears. See `theme::Theme`.
+    /// Which colour scheme the app wears. See `theme::Theme`. Lenient, so a
+    /// scheme a newer or older build wrote falls back to the default instead
+    /// of resetting every other preference with it.
+    #[serde(deserialize_with = "super::theme::deserialize_lenient")]
     pub theme: super::theme::Theme,
 
     pub help_dismissed: bool,
@@ -153,5 +156,18 @@ mod tests {
         let p: Prefs = serde_json::from_str(json).expect("old prefs should still parse");
         assert_eq!(p.scale, Scale::Large);
         assert!(p.help_dismissed);
+    }
+
+    #[test]
+    fn a_removed_theme_falls_back_without_resetting_the_rest() {
+        use super::super::theme::Theme;
+        for (stored, expected) in [("Cyberpunk", Theme::Oxide), ("Kawaii", Theme::Oxide), ("Terminator", Theme::Oxide), ("Matrix", Theme::Matrix), ("Fallout", Theme::Fallout)] {
+            let json = format!(r#"{{"lang":"Vi","scale":"Large","theme":"{stored}"}}"#);
+            let p: Prefs = serde_json::from_str(&json).expect("prefs with any theme name should parse");
+            assert_eq!(p.theme, expected, "{stored}");
+            assert_eq!(p.scale, Scale::Large, "{stored} reset the text size");
+        }
+        let round = serde_json::to_string(&Prefs { theme: Theme::Daylight, ..Default::default() }).expect("serialise");
+        assert_eq!(serde_json::from_str::<Prefs>(&round).expect("parse").theme, Theme::Daylight);
     }
 }

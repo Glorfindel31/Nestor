@@ -22,11 +22,15 @@ fn out_dir() -> std::path::PathBuf {
 /// The window at its real launch size (`lib.rs`), with its user files in a
 /// throwaway directory instead of `%APPDATA%`.
 fn harness() -> Harness<'static, App> {
+    harness_sized([1280.0, 700.0])
+}
+
+fn harness_sized(size: [f32; 2]) -> Harness<'static, App> {
     let home = out_dir().join("home");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("snapshot home");
     std::env::set_var("NESTOR_HOME", &home);
-    let mut h = Harness::builder().with_size([1280.0, 700.0]).wgpu().build_eframe(|cc| App::new(cc));
+    let mut h = Harness::builder().with_size(size).wgpu().build_eframe(|cc| App::new(cc));
     // First-launch help covers the middle of the window.
     h.state_mut().help_open = false;
     h.run_steps(3);
@@ -91,6 +95,29 @@ fn snap_nested_result() {
     assert!(app.running, "nest did not start");
     run_until(&mut h, "nest", |a| !a.running && a.snapshot.is_some());
     save(&mut h, "nested_result");
+    // The RESULT panel itself, which the editor covers in a headless run.
+    h.state_mut().editor.open = false;
+    h.run_steps(3);
+    save(&mut h, "nested_result_panel");
+
+    // Every colour scheme over the same finished nest: one look, five
+    // palettes, so a layout checked once only needs its colours checked here.
+    let ctx = h.ctx.clone();
+    for scheme in super::theme::Theme::ALL {
+        h.state_mut().set_theme(&ctx, scheme);
+        h.run_steps(3);
+        save(&mut h, &format!("scheme_{scheme:?}").to_lowercase());
+    }
+}
+
+/// The minimum window size (`lib.rs`), after an import: 02's rows must still
+/// be on screen, with nothing floating over them.
+#[test]
+#[ignore]
+fn snap_min_size_imported() {
+    let mut h = harness_sized([1024.0, 620.0]);
+    import_two(&mut h);
+    save(&mut h, "min_size_imported");
 }
 
 #[test]

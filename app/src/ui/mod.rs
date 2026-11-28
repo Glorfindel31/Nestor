@@ -24,8 +24,6 @@ mod config;
 mod console;
 mod editor;
 mod editor_view;
-mod effects;
-
 mod history_chart;
 mod i18n;
 mod import;
@@ -169,6 +167,11 @@ pub struct App {
     /// times for one drop is not a dialog, it's a punishment.
     pending_svg_batch: Option<Vec<std::path::PathBuf>>,
     svg_unit_choice: Option<String>,
+    /// 01 IMPORT's full body (drop zone, rectangle builder, sample jobs) once
+    /// something is imported. Collapsed by default then, so 02's table is
+    /// what the operator sees next; with nothing imported the body always
+    /// shows, whatever this says.
+    import_open: bool,
 
     // ---- 02 ASSIGN ROLES ----
     shapes: Vec<ShapeRow>,
@@ -366,6 +369,7 @@ impl App {
             rect_layer: "CUSTOM".into(),
             pending_svg_batch: None,
             svg_unit_choice: None,
+            import_open: false,
             shapes: Vec::new(),
             next_ui_id: 1,
             shapes_collapsed: false,
@@ -890,22 +894,34 @@ impl App {
         self.shapes.iter().filter(|s| s.role == state::Role::Sheet).map(|s| s.area).fold(0.0, f64::max)
     }
 
-    /// Switches the visual world.
-    ///
-    /// Two calls rather than one because they cost very different things:
-    /// `apply` clones and stores a `Style`, while `install_fonts` throws away
-    /// and rebuilds the entire glyph atlas. Only the second is expensive, and
-    /// only a theme change needs it - which is why TEXT SIZE, next to this in
-    /// the menu, calls `apply` alone.
+    /// Switches the colour scheme. Colours only, so no font reload.
     pub fn set_theme(&mut self, ctx: &egui::Context, theme: theme::Theme) {
         if self.prefs.theme == theme {
             return;
         }
         self.prefs.theme = theme;
         theme::set(theme);
-        let _ = theme::install_fonts(ctx, self.prefs.lang);
         theme::apply(ctx, self.prefs.scale.factor(), true);
-        self.console.log(console::Kind::Plain, format!("theme: {}", theme.label()));
+        self.console.log(console::Kind::Plain, format!("colour scheme: {theme:?}"));
+    }
+
+    /// Why RUN NEST cannot start right now, or `None` when it can.
+    ///
+    /// The same three checks `build_request` makes, without cloning any
+    /// geometry, so the RUN control can disable itself *and say why* every
+    /// frame instead of failing after the click.
+    pub fn run_blocker(&self) -> Option<String> {
+        if self.shapes.is_empty() {
+            return Some(self.t("run_need_import").to_string());
+        }
+        let has = |role| self.shapes.iter().any(|s| s.role == role && s.qty > 0);
+        if !has(state::Role::Sheet) {
+            return Some(self.t("run_need_sheet").to_string());
+        }
+        if !has(state::Role::Part) {
+            return Some(self.t("run_need_part").to_string());
+        }
+        self.cfg.first_nan_field().map(|field| self.tv("run_invalid_config_field", &[("field", self.t(field))]))
     }
 
     /// Turns the live view on or off, including part way through a run.
@@ -1259,34 +1275,27 @@ impl eframe::App for App {
         import::handle_dropped_files(self, ctx);
         keys::handle(self, ctx);
 
-        // Behind every panel, then over everything: the active theme's own
-        // motion. Both take no layout space and accept no input - see
-        // `effects`'s own module comment.
-        effects::background(ctx);
-
         shell::header(self, ctx);
 
+        // RUN/STOP, progress and the result summary, as a real bottom panel:
+        // it claims its own height, so nothing ever floats over the work.
         shell::bottom_bar(self, ctx);
         // Side panels before the central one, as egui requires: they claim
         // their width first and the central column gets what is left.
         shell::config_panel(self, ctx);
         console::panel(self, ctx);
-        shell::run_float(self, ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 import::panel(self, ui);
+                // Draws nothing unless opened from the header's LIBRARY
+                // button: it is a shelf you visit, not a step of the job.
                 library::panel(self, ui);
                 shapes::panel(self, ui);
                 result::panel(self, ui);
-                // Clearance for the floating RUN control, which is anchored
-                // over this scroll area rather than inside it - without this
-                // the last panel's own controls sit underneath it.
-                ui.add_space(130.0);
             });
         });
 
-        effects::foreground(ctx);
         shell::dialogs(self, ctx);
         if self.editor.open {
             editor_view::show(self, ctx);

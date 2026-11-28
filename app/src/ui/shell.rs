@@ -1,6 +1,6 @@
 //! Chrome around the numbered panels: the header strip and its settings
-//! menu, the CONFIGURE side panel, the floating RUN control, and the modal
-//! dialogs (help, SVG units, and the three confirmations).
+//! menu, the CONFIGURE side panel, the bottom bar that holds RUN / STOP, and
+//! the modal dialogs (help, SVG units, and the three confirmations).
 
 use egui::{Align, Layout, RichText};
 
@@ -96,6 +96,13 @@ pub fn header(app: &mut App, ctx: &egui::Context) {
             if ui.add_enabled(enabled && !app.shapes.is_empty(), egui::Button::new(app.t("btn_save_project"))).on_hover_text(app.t("btn_save_project_tooltip")).clicked() {
                 super::import::save_project(app);
             }
+            // Reset sits with the job actions, not with the panel toggles: it
+            // throws the whole session away, so it reads as the far end of the
+            // job group and gets the error colour to say so.
+            ui.separator();
+            if ui.button(RichText::new(app.t("btn_reset")).color(theme::ERROR())).on_hover_text(app.t("btn_reset_tooltip")).clicked() {
+                app.confirm_reset = true;
+            }
             // Only ever present when there really is a newer release, so it
             // costs nothing on an up-to-date install and needs no dismissal.
             if let Some(release) = app.update.clone() {
@@ -112,21 +119,18 @@ pub fn header(app: &mut App, ctx: &egui::Context) {
                 if ui.button(app.t("btn_help")).on_hover_text(super::keys::hint(app.t("help_button_title"), "F1")).clicked() {
                     app.help_open = true;
                 }
-                // The CONFIGURE toggle lives up here rather than on the
-                // panel it opens: once collapsed, a side panel leaves nothing
-                // behind to click.
-                let label = if app.settings_open { "<<" } else { ">>" };
-                if ui.button(format!("{label} {}", app.t("settings_bar_text"))).on_hover_text(super::keys::hint(app.t("settings_bar_text"), "Ctrl+,")).clicked() {
+                // Panel toggles are selectable labels, not buttons: a pressed
+                // state says "this panel is open", which a plain button cannot.
+                // They live up here rather than on the panels they open - once
+                // collapsed, a side panel leaves nothing behind to click.
+                if ui.selectable_label(app.settings_open, app.t("settings_bar_text")).on_hover_text(super::keys::hint(app.t("settings_bar_text"), "Ctrl+,")).clicked() {
                     app.settings_open = !app.settings_open;
                 }
-                // Same affordance on the other side: a collapsed side panel
-                // leaves nothing behind to click.
-                let label = if app.console_open { ">>" } else { "<<" };
-                if ui.button(format!("{} {label}", app.t("console_title"))).on_hover_text(super::keys::hint(app.t("console_title"), "Ctrl+L")).clicked() {
+                if ui.selectable_label(app.console_open, app.t("console_title")).on_hover_text(super::keys::hint(app.t("console_title"), "Ctrl+L")).clicked() {
                     app.console_open = !app.console_open;
                 }
-                if ui.button(RichText::new(app.t("btn_reset")).color(theme::ERROR())).on_hover_text(app.t("btn_reset_tooltip")).clicked() {
-                    app.confirm_reset = true;
+                if ui.selectable_label(app.store_open, app.t("heading_library_text")).on_hover_text(app.t("heading_library_text")).clicked() {
+                    app.store_open = !app.store_open;
                 }
             });
         });
@@ -180,11 +184,11 @@ fn settings_menu(app: &mut App, ctx: &egui::Context) {
 
             ui.separator();
             ui.label(RichText::new(app.t("theme_switch_label")).color(theme::DIM()));
-            // A column, not a row: six names do not fit across this menu at
+            // A column, not a row: five schemes do not fit across this menu at
             // the large TEXT SIZE, and a wrapped row puts the last two
             // somewhere the eye does not look for them.
             for theme in theme::Theme::ALL {
-                if ui.selectable_label(app.prefs.theme == theme, theme.label()).clicked() {
+                if ui.selectable_label(app.prefs.theme == theme, app.t(theme.key())).clicked() {
                     app.set_theme(ctx, theme);
                 }
             }
@@ -204,12 +208,12 @@ fn settings_menu(app: &mut App, ctx: &egui::Context) {
     app.settings_menu_open = open;
 }
 
-/// The bottom strip: sheets/unplaced/utilisation for the current best
-/// result, always visible. It used to also be the CONFIGURE drawer, but a
-/// panel that expands upward from the bottom edge fights this layout - it
-/// covers the result it is meant to be tuning, and its own controls end up
-/// under the floating RUN control. CONFIGURE is a right-hand side panel
-/// now (`config_panel` below); this strip is only a readout.
+/// The bottom strip: the sheets/unplaced/utilisation readout for the current
+/// best result on the left, and RUN / STOP on the right with its progress and
+/// run options beside it. It used to also be the CONFIGURE drawer, but a panel
+/// that expands upward from the bottom edge fights this layout. RUN used to
+/// float over the canvas in its own window; as a real panel nothing covers the
+/// work, and a disabled RUN can say why it is disabled right next to itself.
 pub fn bottom_bar(app: &mut App, ctx: &egui::Context) {
     egui::TopBottomPanel::bottom("bottom_bar").frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(8.0)).show(ctx, |ui| {
         ui.horizontal(|ui| {
@@ -225,6 +229,128 @@ pub fn bottom_bar(app: &mut App, ctx: &egui::Context) {
                 );
                 ui.label(RichText::new(summary).color(theme::DIM())).on_hover_text(app.t("bottom_bar_summary_tooltip"));
             }
+            status_label(ui, &app.run_status);
+
+            // Right to left: the first thing added sits at the far right edge.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Derived from the live button size rather than hardcoded, so this
+                // keeps tracking the TEXT SIZE preference like everything else.
+                let full = egui::TextStyle::Button.resolve(ui.style()).size * RUN_BUTTON_SCALE;
+                let text_size = full * RUN_TEXT_SHRINK;
+
+                // The height the control had when the label filled it, captured
+                // *before* the padding below changes: a smaller label must not shrink
+                // the button, it must sit in more air inside the same box.
+                let min_size = egui::vec2(0.0, full + ui.spacing().button_padding.y * 2.0);
+                // Width can't be pinned the same way - it shrink-wraps the label, and
+                // the label's width is whatever the current language makes it. Handing
+                // the padding roughly what the glyphs gave back keeps the footprint
+                // close to the old one without hardcoding a width per translation.
+                // Applied inside `scope` below so it does not leak into the checkboxes.
+                let pad_x = ui.spacing().button_padding.x + full;
+
+                let big = |text: RichText| egui::Button::new(text.size(text_size).strong().family(theme::heavy())).min_size(min_size);
+                let blocker = app.run_blocker();
+
+                if app.running {
+                    let stop = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().button_padding.x = pad_x;
+                            ui.add(big(RichText::new(app.t("btn_stop")).color(theme::ERROR())))
+                        })
+                        .inner
+                        .on_hover_text(super::keys::hint(app.t("btn_stop"), "Ctrl+R"));
+                    if stop.clicked() {
+                        app.worker.cancel.cancel();
+                        app.run_status.ok(app.t("run_status_stopped"));
+                    }
+                    // Square, like every other edge in this theme - egui's default is
+                    // a fully rounded pill, which is the one shape the design has no
+                    // place for.
+                    //
+                    // **The one place this design moves.** Everything else is static
+                    // on purpose (`animation_time` is zero and controls do not even
+                    // grow under the pointer), but a nest can run for minutes with
+                    // the operator away from the screen, and a bar that only advances
+                    // when a generation lands is indistinguishable from one that has
+                    // stopped. The travelling highlight is what says "still working"
+                    // in between, and the percentage is what says how much longer.
+                    ui.add(
+                        egui::ProgressBar::new(app.progress)
+                            .desired_width(240.0)
+                            .corner_radius(egui::CornerRadius::ZERO)
+                            .fill(theme::ACCENT())
+                            .animate(true)
+                            .text(RichText::new(format!("{:.0}%", app.progress * 100.0)).color(theme::TEXT()).family(theme::heavy())),
+                    );
+                    ui.spinner();
+                    // egui repaints on input or on request only. Without this the
+                    // highlight advances just once per progress message - exactly the
+                    // stutter it exists to cover. 30fps is plenty for it and leaves
+                    // the GA the cores it is actually using.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                } else {
+                    // Disabled rather than hidden, with the reason on hover: a RUN
+                    // that quietly does nothing reads as broken.
+                    let accent = theme::ACCENT();
+                    let run = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().button_padding.x = pad_x;
+                            ui.add_enabled(blocker.is_none(), big(RichText::new(app.t("btn_run")).color(accent)))
+                        })
+                        .inner
+                        .on_hover_text(super::keys::hint(app.t("btn_run_tooltip"), "Ctrl+R"));
+                    let run = match &blocker {
+                        Some(reason) => run.on_disabled_hover_text(reason.clone()),
+                        None => run,
+                    };
+                    if run.clicked() {
+                        app.start_run();
+                    }
+                    // Right beside the button it explains.
+                    if let Some(reason) = &blocker {
+                        ui.label(RichText::new(reason).color(theme::WARN()));
+                    }
+                }
+
+                // Deliberately outside the running branch: this is the one
+                // control that is *more* useful mid-run than before it, because the
+                // engine reads the flag on every part it places. Turning it off part
+                // way through a long job stops the cost immediately without
+                // restarting anything, and turning it on shows the next part to land.
+                let mut live = app.prefs.live_view;
+                if ui.checkbox(&mut live, RichText::new(app.t("live_view")).color(theme::TEXT())).on_hover_text(app.t("live_view_hint")).changed() {
+                    app.set_live_view(live);
+                }
+                // Same reasoning as the live-view checkbox above for living outside
+                // the running branch: this is read when the run *ends*, so
+                // changing it mid-run still takes effect for the run in progress.
+                let mut chime = app.prefs.sound_on_finish;
+                if ui.checkbox(&mut chime, RichText::new(app.t("sound_on_finish")).color(theme::TEXT())).on_hover_text(app.t("sound_on_finish_hint")).changed() {
+                    app.prefs.sound_on_finish = chime;
+                }
+
+                if !app.running {
+                    // **What this search is about to cost, before the wait rather
+                    // than after it.** `runs` raises rotations, population and
+                    // generations together, so the basic panel's friendliest knob
+                    // is also the one that quietly turns a 47-second job into a
+                    // ten-minute one for the same answer - see
+                    // `ConfigForm::search_cost_multiple`. Shown only once the
+                    // settings are actually above the defaults, so the normal case
+                    // stays uncluttered, and coloured once it is expensive enough
+                    // to be worth a second look rather than at any increase.
+                    let cost = app.cfg.search_cost_multiple();
+                    if cost > 1.05 {
+                        let text = super::i18n::tv(app.prefs.lang, "search_cost", &[("n", &format!("{cost:.0}"))]);
+                        let colour = if cost >= 4.0 { theme::WARN() } else { theme::DIM() };
+                        ui.label(RichText::new(text).color(colour).small()).on_hover_text(app.t("search_cost_tooltip"));
+                    }
+                }
+                if app.cfg.mirror {
+                    ui.label(RichText::new(app.t("mirror_run_warning")).color(theme::ERROR()).small());
+                }
+            });
         });
     });
 }
@@ -250,148 +376,23 @@ pub fn config_panel(app: &mut App, ctx: &egui::Context) {
         .default_width(width)
         .width_range(320.0..=760.0)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(app.t("settings_bar_text")).strong().family(theme::heavy()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(">>").on_hover_text(app.t("settings_bar_text")).clicked() {
-                        app.settings_open = false;
-                    }
-                });
-            });
+            // No close button: the header's CONFIGURATION toggle closes it.
+            ui.label(RichText::new(app.t("settings_bar_text")).strong().family(theme::heavy()));
             heading_rule(ui);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| config::panel(app, ui));
         });
 }
 
-/// RUN / STOP, its progress bar and status line - floating bottom-left so
-/// it's reachable without scrolling however long the shapes table gets.
 /// How much bigger RUN/STOP are than an ordinary button. It is the one
 /// control the whole screen leads to, and at the shared button size it read
 /// as just another item in the row. Applied to both the label and the box:
 /// scaling the text alone would leave the same padding around a bigger word.
-const RUN_BUTTON_SCALE: f32 = 2.0;
+const RUN_BUTTON_SCALE: f32 = 1.6;
 
 /// The RUN/STOP label, as a fraction of the size the button is built around.
 /// At 1.0 the text ran edge to edge and the control read as a slab of letters;
 /// the box is unchanged and the difference is interior margin.
 const RUN_TEXT_SHRINK: f32 = 0.5;
-
-pub fn run_float(app: &mut App, ctx: &egui::Context) {
-    // Anchored to the *central column's* right edge, not the window's - this
-    // runs after `config_panel`/`console::panel`, so `available_rect` is
-    // already what those two left behind. Anchoring to the screen instead
-    // parks RUN underneath CONFIGURATION the moment that panel opens.
-    //
-    // `RIGHT_BOTTOM` takes its x offset leftward from the screen edge, so the
-    // panel's own width has to come off it as well as the 12px gutter.
-    let inset = ctx.available_rect().right() - ctx.screen_rect().right() - 12.0;
-    egui::Window::new("run").title_bar(false).resizable(false).anchor(egui::Align2::RIGHT_BOTTOM, [inset, -56.0]).show(ctx, |ui| {
-        // Derived from the live button size rather than hardcoded, so this
-        // keeps tracking the TEXT SIZE preference like everything else.
-        let full = egui::TextStyle::Button.resolve(ui.style()).size * RUN_BUTTON_SCALE;
-        let text_size = full * RUN_TEXT_SHRINK;
-
-        // The height the control had when the label filled it, captured
-        // *before* the padding below changes: a smaller label must not shrink
-        // the button, it must sit in more air inside the same box.
-        let min_size = egui::vec2(0.0, full + ui.spacing().button_padding.y * 2.0);
-        // Width can't be pinned the same way - it shrink-wraps the label, and
-        // the label's width is whatever the current language makes it. Handing
-        // the padding roughly what the glyphs gave back keeps the footprint
-        // close to the old one without hardcoding a width per translation.
-        ui.spacing_mut().button_padding.x += full;
-
-        let big = |text: RichText| egui::Button::new(text.size(text_size).strong().family(theme::heavy())).min_size(min_size);
-
-        // A plain shrink-wrapping row, status first so the button still ends
-        // up on the right. Deliberately *not* `Layout::right_to_left`, which
-        // looks like the natural choice for a right-anchored control and is a
-        // trap: it needs to know where its right edge is, so it claims the
-        // full available width, and an auto-sized window then inflates to
-        // half the screen with the button marooned in an empty panel.
-        ui.horizontal(|ui| {
-            let accent = theme::ACCENT();
-            status_label(ui, &app.run_status);
-            if app.running {
-                ui.spinner();
-                if ui.add(big(RichText::new(app.t("btn_stop")).color(theme::ERROR()))).on_hover_text(super::keys::hint(app.t("btn_stop"), "Ctrl+R")).clicked() {
-                    app.worker.cancel.cancel();
-                    app.run_status.ok(app.t("run_status_stopped"));
-                }
-            } else {
-                // **What this search is about to cost, before the wait rather
-                // than after it.** `runs` raises rotations, population and
-                // generations together, so the basic panel's friendliest knob
-                // is also the one that quietly turns a 47-second job into a
-                // ten-minute one for the same answer - see
-                // `ConfigForm::search_cost_multiple`. Shown only once the
-                // settings are actually above the defaults, so the normal case
-                // stays uncluttered, and coloured once it is expensive enough
-                // to be worth a second look rather than at any increase.
-                let cost = app.cfg.search_cost_multiple();
-                if cost > 1.05 {
-                    let text = super::i18n::tv(app.prefs.lang, "search_cost", &[("n", &format!("{cost:.0}"))]);
-                    let colour = if cost >= 4.0 { theme::ERROR() } else { theme::DIM() };
-                    ui.label(RichText::new(text).color(colour).small()).on_hover_text(app.t("search_cost_tooltip"));
-                }
-                if ui
-                    .add_enabled(!app.shapes.is_empty(), big(RichText::new(app.t("btn_run")).color(accent)))
-                    .on_hover_text(super::keys::hint(app.t("btn_run_tooltip"), "Ctrl+R"))
-                    .clicked()
-                {
-                    app.start_run();
-                }
-            }
-        });
-
-        if app.running {
-            // Square, like every other edge in this theme - egui's default is
-            // a fully rounded pill, which is the one shape the design has no
-            // place for.
-            //
-            // **The one place this design moves.** Everything else is static
-            // on purpose (`animation_time` is zero and controls do not even
-            // grow under the pointer), but a nest can run for minutes with
-            // the operator away from the screen, and a bar that only advances
-            // when a generation lands is indistinguishable from one that has
-            // stopped. The travelling highlight is what says "still working"
-            // in between, and the percentage is what says how much longer.
-            ui.add(
-                egui::ProgressBar::new(app.progress)
-                    .desired_width(240.0 * RUN_BUTTON_SCALE)
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .fill(theme::ACCENT())
-                    .animate(true)
-                    .text(RichText::new(format!("{:.0}%", app.progress * 100.0)).color(theme::TEXT()).family(theme::heavy())),
-            );
-            // egui repaints on input or on request only. Without this the
-            // highlight advances just once per progress message - exactly the
-            // stutter it exists to cover. 30fps is plenty for it and leaves
-            // the GA the cores it is actually using.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        }
-        // Deliberately outside the `if app.running` above: this is the one
-        // control that is *more* useful mid-run than before it, because the
-        // engine reads the flag on every part it places. Turning it off part
-        // way through a long job stops the cost immediately without
-        // restarting anything, and turning it on shows the next part to land.
-        let mut live = app.prefs.live_view;
-        if ui.checkbox(&mut live, RichText::new(app.t("live_view")).color(theme::TEXT())).on_hover_text(app.t("live_view_hint")).changed() {
-            app.set_live_view(live);
-        }
-        // Same reasoning as the live-view checkbox above for living outside
-        // the `if app.running` block: this is read when the run *ends*, so
-        // changing it mid-run still takes effect for the run in progress.
-        let mut chime = app.prefs.sound_on_finish;
-        if ui.checkbox(&mut chime, RichText::new(app.t("sound_on_finish")).color(theme::TEXT())).on_hover_text(app.t("sound_on_finish_hint")).changed() {
-            app.prefs.sound_on_finish = chime;
-        }
-        if app.cfg.mirror {
-            ui.label(RichText::new(app.t("mirror_run_warning")).color(theme::ERROR()).small());
-        }
-
-    });
-}
 
 pub fn dialogs(app: &mut App, ctx: &egui::Context) {
     help(app, ctx);
@@ -456,14 +457,14 @@ fn confirm(app: &App, ctx: &egui::Context, title_key: &str, message_key: &str, v
         ui.label(super::i18n::tv(app.prefs.lang, message_key, vars));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if ui.button("OK").clicked() {
+            if ui.button(app.t("btn_ok")).clicked() {
                 answer = Some(true);
             }
             // `consume_key`, not `key_pressed`: several dialogs can be
             // stacked (help over the recovery prompt on first launch), and a
             // plain read lets one Escape press dismiss all of them at once -
             // silently answering a question the user never saw.
-            if ui.button("CANCEL").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if ui.button(app.t("btn_cancel")).clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 answer = Some(false);
             }
         });
@@ -583,7 +584,7 @@ pub const VALUE_W: f32 = 66.0;
 pub fn number_row<T: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, tooltip: &str, value: &mut T, speed: f64, range: std::ops::RangeInclusive<T>) {
     let row = ui
         .horizontal(|ui| {
-            let name = ui.add_sized([LABEL_W, 20.0], egui::Label::new(RichText::new(label).color(theme::DIM())));
+            let name = row_label(ui, label);
             let field = ui.add_sized([VALUE_W, 20.0], number(value, speed, range));
             name.union(field)
         })
@@ -597,7 +598,7 @@ pub fn number_row<T: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, toolt
 /// mirror row already has one) reads as two of the same control doing
 /// unrelated things. A switch says "this mode is on" where a tick says "I
 /// selected this", which is what the four scaling rows actually mean.
-pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, name: &str) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(egui::vec2(32.0, 16.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -614,7 +615,21 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how);
         ui.painter().circle_filled(egui::pos2(cx, rect.center().y), radius - 2.5, theme::TEXT());
     }
+    // Announced as a checked checkbox named after its row: a screen reader
+    // otherwise hears an unlabelled click target with no state.
+    let state = *on;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, name));
     response
+}
+
+/// The DIM label that starts a CONFIGURE row, left-aligned in a fixed
+/// `LABEL_W` column so every row's controls line up on the same x.
+pub fn row_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.allocate_ui_with_layout(egui::vec2(LABEL_W, 20.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(LABEL_W);
+        ui.label(RichText::new(text).color(theme::DIM()))
+    })
+    .inner
 }
 
 /// A `number_row` for one of the four options the run escalation may grow:
@@ -634,7 +649,7 @@ pub fn scale_row<T: egui::emath::Numeric>(
 ) {
     let row = ui
         .horizontal(|ui| {
-            let name = ui.add_sized([LABEL_W, 20.0], egui::Label::new(RichText::new(label).color(theme::DIM())));
+            let name = row_label(ui, label);
             let field = ui.add_sized([VALUE_W, 20.0], number(value, speed, range));
 
             // Greyed rather than hidden while the switch is off: the number is
@@ -648,7 +663,7 @@ pub fn scale_row<T: egui::emath::Numeric>(
             })
             .inner
             .on_hover_text(step_tooltip);
-            toggle_switch(ui, &mut scale.on).on_hover_text(switch_tooltip);
+            toggle_switch(ui, &mut scale.on, label).on_hover_text(switch_tooltip);
 
             name.union(field)
         })
@@ -670,6 +685,22 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, current: &mut T,
             }
         })
         .response
+}
+
+/// The one expand/collapse control in the app: `▾` open, `▸` closed.
+///
+/// The glyph is only what is painted. A screen reader hears `name` and the
+/// open state, never "v" or "greater-than" - which is what the old `v` / `>`
+/// buttons announced. Toggles `open` on click.
+pub fn disclosure(ui: &mut egui::Ui, open: &mut bool, name: &str) -> egui::Response {
+    let mut response = ui.button(if *open { "▾" } else { "▸" });
+    if response.clicked() {
+        *open = !*open;
+        response.mark_changed();
+    }
+    let state = *open;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, state, name));
+    response.on_hover_text(name)
 }
 
 /// Text drawn in the accent colour, for the one-off places that need it.

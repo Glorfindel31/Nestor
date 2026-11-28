@@ -20,13 +20,12 @@ use super::state::{bounds_of, Bounds};
 use super::theme;
 use crate::dto::{PointDto, PolygonDto};
 
-/// Unplaced parts are drawn entirely in the error colour regardless of their
-/// real layer, so they read as "this one's a problem" at a glance.
-/// A function rather than a const because the palette is now chosen at
-/// runtime - the danger colour is not the same in all six worlds.
+/// Unplaced parts are drawn entirely in the warning colour regardless of
+/// their real layer, so they read as "look at this one" at a glance. Warning,
+/// not error: a part that did not fit is a result to act on, not a failure.
 #[must_use]
 pub fn unplaced() -> Color32 {
-    theme::ERROR()
+    theme::WARN()
 }
 
 
@@ -100,9 +99,9 @@ pub fn rotated_translated(points: &[PointDto], rotation_deg: f64, dx: f64, dy: f
     points.iter().map(|p| PointDto { x: p.x * cos - p.y * sin + dx, y: p.x * sin + p.y * cos + dy }).collect()
 }
 
-/// The three operations this product names, as (matching substrings, hue,
-/// saturation, value) for a `Hue` world and as a brightness rank for a
-/// `Mono` one.
+/// The three operations this product names, as (matching substrings, default
+/// hue, saturation, value). The hue actually drawn is the scheme's
+/// (`theme::Canvas::ops`); the default is kept here as the reference.
 ///
 /// Substring rather than equality: real files ship `CUT`, `Cut Layer`,
 /// `OUTER_CUT`, `DRILLING`. First match wins, so the order matters only where
@@ -145,41 +144,18 @@ fn name_hash(layer: &str) -> u32 {
 /// hashing meant the same physical operation drew in a different colour in
 /// two files, while nothing stopped a hash landing on the accent.
 ///
-/// **The strategy is the theme's**, because the six palettes do not all have
-/// room for three unrelated hues. MATRIX, TERMINATOR and FALLOUT are built
-/// from a single phosphor, and a cyan profile line on an amber CRT is a
-/// foreign object rather than a colour code; those worlds separate the same
-/// three operations by *brightness* instead. Nothing is lost by it: the
-/// operations stay distinguishable, consistently, which is the whole
-/// requirement.
+/// The three operations always draw as three separate hues, in every colour
+/// scheme. The scheme picks the hues (`theme::Canvas::ops` - PHOSPHOR moves
+/// drill off its own green accent) and scales saturation and value, so a
+/// light ground darkens all three together.
 pub fn color_for_layer(layer: &str) -> Color32 {
-    match theme::palette().canvas {
-        theme::CanvasStyle::Hue { reserved, sat, val } => {
-            if let Some(i) = known_index(layer) {
-                let (_, h, s, v) = KNOWN[i];
-                // The theme scales the pinned operations rather than
-                // overriding them, so a light-ground world darkens all three
-                // together and they keep their relationship to each other.
-                return egui::ecolor::Hsva::new(h / 360.0, s * (sat / 0.78), v * val, 1.0).into();
-            }
-            let hue = spread_outside(name_hash(layer), reserved);
-            egui::ecolor::Hsva::new(hue / 360.0, sat, val, 1.0).into()
-        }
-        theme::CanvasStyle::Mono { base } => {
-            // Three steps for the three named operations, in the same order
-            // of prominence the hues carry: profile brightest, then holes,
-            // then surface work.
-            const STEPS: [f32; 3] = [1.0, 0.72, 0.45];
-            // Unrecognised names land between and below those, so they never
-            // impersonate a named operation but stay visible.
-            const OTHER: [f32; 4] = [0.86, 0.60, 0.34, 0.24];
-            let factor = match known_index(layer) {
-                Some(i) => STEPS[i],
-                None => OTHER[(name_hash(layer) % OTHER.len() as u32) as usize],
-            };
-            base.gamma_multiply(factor)
-        }
+    let theme::Canvas { reserved, sat, val, ops } = theme::palette().canvas;
+    if let Some(i) = known_index(layer) {
+        let (_, _, s, v) = KNOWN[i];
+        return egui::ecolor::Hsva::new(ops[i] / 360.0, s * (sat / 0.78), v * val, 1.0).into();
     }
+    let hue = spread_outside(name_hash(layer), reserved);
+    egui::ecolor::Hsva::new(hue / 360.0, sat, val, 1.0).into()
 }
 
 /// Spreads a hash over the hue circle, skipping every band the chrome owns.
@@ -303,8 +279,7 @@ mod tests {
     #[test]
     fn layer_colours_are_stable_and_differ_between_layers() {
         // Reads the global palette, so it has to be serialised against the
-        // tests that change it - and it genuinely would fail under a Mono
-        // world, where two layers can share a brightness step.
+        // tests that change it.
         let _guard = theme::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         theme::set(theme::Theme::Oxide);
         assert_eq!(color_for_layer("cut"), color_for_layer("cut"));
@@ -343,24 +318,33 @@ mod tests {
         for t in theme::Theme::ALL {
 
             theme::set(t);
-            let theme::CanvasStyle::Hue { reserved, .. } = theme::palette().canvas else {
-                // A Mono world draws every layer in one hue by construction -
-                // the theme's own - so there is no band to stay out of.
-                continue;
-            };
+            let reserved = theme::palette().canvas.reserved;
             for name in &names {
                 let hsva = egui::ecolor::Hsva::from(color_for_layer(name));
                 let hue = hsva.h * 360.0;
                 for (lo, hi) in reserved {
-                    assert!(
-                        hue < *lo || hue > *hi,
-                        "{}: layer {name:?} drew at hue {hue}, inside the reserved band {lo}..{hi}",
-                        t.label()
-                    );
+                    assert!(hue < *lo || hue > *hi, "{t:?}: layer {name:?} drew at hue {hue}, inside the reserved band {lo}..{hi}");
                 }
             }
         }
         theme::set(restore);
     }
 
+    /// Cut, drill and etch must read on the sheet ground in every scheme -
+    /// at least 3:1 against WELL, the graphics-object floor.
+    #[test]
+    fn operation_colours_read_on_the_canvas_in_every_scheme() {
+        let _guard = theme::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let restore = theme::active();
+        for t in theme::Theme::ALL {
+            theme::set(t);
+            let ops = ["cut", "drill", "etch"].map(color_for_layer);
+            for (name, c) in ["cut", "drill", "etch"].iter().zip(ops) {
+                let ratio = theme::contrast(c, theme::WELL());
+                assert!(ratio >= 3.0, "{t:?}: {name} on the canvas is {ratio:.2}:1");
+            }
+            assert!(ops[0] != ops[1] && ops[1] != ops[2] && ops[0] != ops[2], "{t:?}: two operations share a colour");
+        }
+        theme::set(restore);
+    }
 }

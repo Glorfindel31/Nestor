@@ -28,8 +28,10 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             shell::heading(app, ui, "02", "heading_roles_text");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(if app.shapes_collapsed { ">" } else { "v" }).on_hover_text(app.t("toggle_collapse_tooltip")).clicked() {
-                    app.shapes_collapsed = !app.shapes_collapsed;
+                let name = app.t("heading_roles_text");
+                let mut open = !app.shapes_collapsed;
+                if shell::disclosure(ui, &mut open, name).changed() {
+                    app.shapes_collapsed = !open;
                 }
                 let any_selected = app.shapes.iter().any(|s| s.selected);
                 if ui

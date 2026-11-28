@@ -4107,7 +4107,7 @@ mod tests {
         assert!(text.contains("(2.00) Tj"), "the sheet's utilisation column, in:
 {text}");
         assert!(text.contains("(2) Tj"), "ordered and nested counts");
-        assert!(text.contains("(Total [VND]) Tj") && text.contains("(15.00) Tj"), "cost and currency reach the PDF: 30 over 2 nested");
+        assert!(text.contains("(Total [VND]) Tj") && text.contains("(15,00) Tj"), "cost and currency reach the PDF: 30 over 2 nested");
         std::fs::remove_file(&path).ok();
     }
 

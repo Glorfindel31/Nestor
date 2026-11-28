@@ -35,16 +35,19 @@ fn now_stamp() -> String {
     format!("{secs:012}")
 }
 
-/// The library panel, shown under IMPORT.
+/// The library: a shelf of saved parts and offcuts, opened from the header's
+/// LIBRARY toggle. Not a numbered step, so it draws nothing while closed.
 pub fn panel(app: &mut App, ui: &mut egui::Ui) {
+    if !app.store_open {
+        return;
+    }
     let lang = app.prefs.lang;
     shell::panel_frame(ui, |ui| {
         ui.horizontal(|ui| {
             shell::heading(app, ui, "", "heading_library_text");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(if app.store_open { "v" } else { ">" }).on_hover_text(app.t("toggle_collapse_tooltip")).clicked() {
-                    app.store_open = !app.store_open;
-                }
+                let name = app.t("heading_library_text");
+                shell::disclosure(ui, &mut app.store_open, name);
                 ui.label(
                     RichText::new(super::i18n::tv(
                         lang,
@@ -59,9 +62,6 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 );
             });
         });
-        if !app.store_open {
-            return;
-        }
         shell::heading_rule(ui);
         ui.label(RichText::new(app.t("library_hint")).color(theme::DIM()).small());
         ui.add_space(6.0);

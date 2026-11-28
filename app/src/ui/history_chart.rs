@@ -124,7 +124,7 @@ pub fn chart(app: &App, ui: &mut egui::Ui) -> Option<usize> {
     let scale = unplaced_scale(&app.history);
     if let Some(peak) = scale {
         let points: Vec<Pos2> = app.history.iter().enumerate().map(|(i, h)| Pos2::new(plot.x(i), plot.y(h.unplaced_count as f64 / peak * 100.0))).collect();
-        painter.add(egui::Shape::line(points, Stroke::new(1.0_f32, theme::ERROR())));
+        painter.add(egui::Shape::line(points, Stroke::new(1.0_f32, theme::WARN())));
     }
 
     let utilisation: Vec<Pos2> = app.history.iter().enumerate().map(|(i, h)| Pos2::new(plot.x(i), plot.y(h.utilisation))).collect();
@@ -177,7 +177,7 @@ fn caption(app: &App, ui: &mut egui::Ui, scale: Option<f64>) {
         ui.label(RichText::new(super::i18n::t(lang, "chart_series_util")).color(theme::DIM()).small());
         if let Some(peak) = scale {
             ui.add_space(10.0);
-            swatch(ui, theme::ERROR());
+            swatch(ui, theme::WARN());
             ui.label(RichText::new(super::i18n::tv(lang, "chart_series_unplaced", &[("peak", &format!("{peak:.0}"))])).color(theme::DIM()).small());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

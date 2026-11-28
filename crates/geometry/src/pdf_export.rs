@@ -473,10 +473,12 @@ fn summary_pages(
                 let cells = vec![
                     Cell::Left(COST_NAME_X, format!("{}  {}", i + 1, part.name)),
                     Cell::Centre(COST_COLS[0], part.nested.to_string()),
-                    Cell::Centre(COST_COLS[1], format!("{unit:.2}")),
-                    Cell::Centre(COST_COLS[2], format!("{:.2}", part.cost)),
+                    Cell::Centre(COST_COLS[1], money(unit)),
+                    Cell::Centre(COST_COLS[2], money(part.cost)),
                 ];
-                (cells, None)
+                // The same blue outline the Part-List draws, so a priced row
+                // is recognisable at a glance without cross-reading names.
+                (cells, Some((PART_THUMB_X, part.shape.clone())))
             })
             .collect();
         let nested_total: usize = meta.parts.iter().map(|p| p.nested).sum();
@@ -491,7 +493,7 @@ fn summary_pages(
                 Cell::Centre(COST_COLS[2], format!("Total{cur}")),
             ],
             rows: cost_rows,
-            totals: vec![Cell::Centre(COST_COLS[0], nested_total.to_string()), Cell::Centre(COST_COLS[2], format!("Total:{cost_total:.2}"))],
+            totals: vec![Cell::Centre(COST_COLS[0], nested_total.to_string()), Cell::Centre(COST_COLS[2], format!("Total: {}", money(cost_total)))],
             bold_totals: true,
         };
         y = cost_table.draw_paged(&mut pages, &mut out, y, 0.0);
@@ -1033,6 +1035,28 @@ fn grouped(value: f64) -> String {
     out
 }
 
+/// `1234567.891` -> `1 234 567,89`: space-grouped thousands, comma decimal,
+/// always two decimals. Prices only - a long figure in a cost column is read
+/// as money, and an unbroken `1000000000.00` has to be counted digit by digit.
+/// Plain ASCII spaces, so it survives the report's WinAnsi encoding.
+fn money(value: f64) -> String {
+    let fixed = format!("{:.2}", value.abs());
+    let (int, frac) = fixed.split_once('.').unwrap_or((fixed.as_str(), "00"));
+    let mut out = String::new();
+    if value < 0.0 && fixed != "0.00" {
+        out.push('-');
+    }
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out.push(',');
+    out.push_str(frac);
+    out
+}
+
 /// What one sheet has left over once every piece on it is cut.
 ///
 /// `count`/`reclaimable` are measured but not printed - the reference report's
@@ -1160,8 +1184,8 @@ mod tests {
         let text = String::from_utf8(export_report(&[layout(2)], &priced)).expect("ASCII only");
         assert!(text.contains("(Cost) Tj"));
         assert!(text.contains("(Total [VND]) Tj"));
-        assert!(text.contains("(10.00) Tj"), "unit price = 30 / 3 nested");
-        assert!(text.contains("(Total:30.00) Tj"));
+        assert!(text.contains("(10,00) Tj"), "unit price = 30 / 3 nested");
+        assert!(text.contains("(Total: 30,00) Tj"));
     }
 
     #[test]
@@ -1254,6 +1278,11 @@ mod tests {
         assert_eq!(grouped(999.0), "999");
         assert_eq!(grouped(0.0), "0");
         assert_eq!(grouped(-5.0), "0");
+        assert_eq!(money(1_000_000_000_000.0), "1 000 000 000 000,00");
+        assert_eq!(money(1234.5), "1 234,50");
+        assert_eq!(money(999.999), "1 000,00");
+        assert_eq!(money(0.0), "0,00");
+        assert_eq!(money(-12_345.6), "-12 345,60");
     }
 
     /// A long job must not run off the bottom of the page - the numbers would

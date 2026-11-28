@@ -45,7 +45,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         // See `shell::help_bubble`.
         let cleanup_row = ui
             .horizontal(|ui| {
-                let name = ui.add_sized([shell::LABEL_W, 20.0], egui::Label::new(RichText::new(t("cleanup_label")).color(theme::DIM())));
+                let name = shell::row_label(ui, t("cleanup_label"));
                 let field = ui.add(egui::TextEdit::singleline(&mut app.cfg.cleanup_threshold).desired_width(70.0).hint_text(t("cleanup_placeholder")));
                 name.union(field)
             })
@@ -117,7 +117,7 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
 
     let placement_row = ui
         .horizontal(|ui| {
-            let name = ui.add_sized([shell::LABEL_W, 20.0], egui::Label::new(RichText::new(t("placement_label")).color(theme::DIM())));
+            let name = shell::row_label(ui, t("placement_label"));
             let options: Vec<PlacementTypeDto> = PLACEMENT_TYPES.iter().map(|(v, _)| *v).collect();
             let combo = shell::choice(ui, "placement", &mut app.cfg.placement_type, &options, |v| {
                 PLACEMENT_TYPES.iter().find(|(o, _)| *o == v).map(|(_, k)| t(k).to_string()).unwrap_or_default()
@@ -151,7 +151,7 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
 
     let dominant_row = ui
         .horizontal(|ui| {
-            let name = ui.add_sized([shell::LABEL_W, 20.0], egui::Label::new(RichText::new(t("dominant_label")).color(theme::DIM())));
+            let name = shell::row_label(ui, t("dominant_label"));
             let slider = ui.add(egui::Slider::new(&mut app.cfg.dominant_threshold, 0.01..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             name.union(slider)
         })

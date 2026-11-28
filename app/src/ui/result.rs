@@ -208,16 +208,6 @@ fn stats(app: &App, ui: &mut egui::Ui) {
     });
 }
 
-/// Candidate B: spend one colour outside the five-colour palette, reserved to
-/// the audit and used nowhere else. Flip to compare the two treatments in the
-/// running window; the loser gets deleted rather than left as a setting.
-const AUDIT_SIXTH_COLOUR: bool = false;
-
-/// Candidate B's colour. Cool on purpose - the whole palette is warm, so this
-/// cannot be mistaken for the accent at a glance the way `OK` (which is
-/// literally `ACCENT`) can.
-const VERIFIED: egui::Color32 = egui::Color32::from_rgb(0x3f, 0xd6, 0xa0);
-
 /// The manufacturability verdict, as one word in the stats row.
 ///
 /// Four states, deliberately - "not checked" is not folded into "passed".
@@ -225,13 +215,10 @@ const VERIFIED: egui::Color32 = egui::Color32::from_rgb(0x3f, 0xd6, 0xa0);
 /// something verified from one nobody did, and defaulting the unknown case
 /// to green would destroy exactly that.
 ///
-/// **Why this is not just coloured text.** `OK` is an alias for `ACCENT` and
-/// `ERROR` sits 11 degrees of hue from it, so "passed" and "advisory" used to
-/// render in the identical colour and "fatal" was a near neighbour of both.
-/// On the one screen where being wrong ruins a sheet, the three verdicts were
-/// separated by the word alone. They now differ in shape before colour:
-/// fatal is the only filled badge in the app, advisory is outlined, and a
-/// clean result is quiet - nothing to look at is the point.
+/// **Why this is not just coloured text.** The four verdicts differ in shape
+/// AND colour: fatal filled ERROR, advisory outlined WARN, clean OK, unknown
+/// DIM. Fatal is the only filled badge in the app, so the verdict that ruins
+/// a sheet is the one that stands out most.
 fn audit_badge(app: &App, ui: &mut egui::Ui) {
     let lang = app.prefs.lang;
     let (key, detail) = match (&app.audit, app.auditing) {
@@ -256,16 +243,15 @@ fn audit_badge(app: &App, ui: &mut egui::Ui) {
             // the halt colour, so it reads as a stamped verdict rather than
             // another coloured word in a row of coloured words.
             (Some(r), false) if !r.passed => egui::Frame::new().fill(theme::ERROR()).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| ui.label(label.color(theme::BG()))).inner,
-            // Advisory: outlined, not filled. Same accent the rest of the app
-            // uses for "forward progress", but a box around it says this one
-            // is a verdict.
+            // Advisory: outlined, not filled, in WARN - a result to look at,
+            // not a failure. The box around it says this one is a verdict.
             (Some(r), false) if r.warning_count > 0 => {
-                let inner = egui::Frame::new().stroke(egui::Stroke::new(1.0_f32, theme::ACCENT())).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| ui.label(label.color(theme::ACCENT())));
+                let inner = egui::Frame::new().stroke(egui::Stroke::new(1.0_f32, theme::WARN())).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| ui.label(label.color(theme::WARN())));
                 inner.inner
             }
             // Clean: quiet. It is the expected outcome, and a result that
             // needs no attention should not compete with the two that do.
-            (Some(_), false) => ui.label(label.color(if AUDIT_SIXTH_COLOUR { VERIFIED } else { theme::TEXT() })),
+            (Some(_), false) => ui.label(label.color(theme::OK())),
             // Unknown / in flight: dimmer than ordinary text, because it is
             // an absence of information rather than a verdict.
             _ => ui.label(label.color(theme::DIM())),
@@ -317,7 +303,7 @@ fn unplaced(app: &App, ui: &mut egui::Ui) {
         return;
     }
     ui.add_space(6.0);
-    ui.label(RichText::new(app.t("unplaced_hint")).color(theme::ERROR()));
+    ui.label(RichText::new(app.t("unplaced_hint")).color(theme::WARN()));
     egui::ScrollArea::horizontal().id_salt("unplaced").max_height(190.0).show(ui, |ui| {
         ui.horizontal(|ui| {
             for id in &snap.unplaced_ids {
@@ -328,7 +314,7 @@ fn unplaced(app: &App, ui: &mut egui::Ui) {
                     ui.vertical(|ui| {
                         canvas::thumbnail(ui, poly, 80.0, Some(canvas::unplaced()));
                         ui.label(RichText::new(format!("#{id}")).color(theme::DIM()).small());
-                        ui.label(RichText::new(app.t(label)).color(theme::ERROR()).small());
+                        ui.label(RichText::new(app.t(label)).color(theme::WARN()).small());
                     });
                 })
                 .response
@@ -381,7 +367,7 @@ fn sheet_card(app: &mut App, ui: &mut egui::Ui, index: usize) {
     let band = if util >= 75.0 {
         theme::OK()
     } else if util >= 45.0 {
-        theme::ACCENT()
+        theme::WARN()
     } else {
         theme::ERROR()
     };
@@ -546,7 +532,7 @@ fn draw_sheet(app: &mut App, ui: &mut egui::Ui, index: usize, band: Color32) {
         // on. The advisory colour, as on the audit badge - ERROR means fatal
         // here, and this never is.
         if color.is_none() && roller_flagged.contains(&part.id) {
-            color = Some(theme::ACCENT());
+            color = Some(theme::WARN());
         }
 
         // Shows which parts the bridge threshold selected. A drag colour still wins.

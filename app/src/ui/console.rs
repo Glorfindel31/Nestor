@@ -117,14 +117,9 @@ pub fn panel(app: &mut super::App, ctx: &egui::Context) {
         .default_width(380.0)
         .width_range(280.0..=680.0)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(app.t("console_title")).strong().family(super::theme::heavy()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("<<").on_hover_text(app.t("console_title")).clicked() {
-                        app.console_open = false;
-                    }
-                });
-            });
+            // No close button of its own: the header's CONSOLE toggle opens
+            // and closes it, the same as CONFIGURATION.
+            ui.label(egui::RichText::new(app.t("console_title")).strong().family(super::theme::heavy()));
             super::shell::heading_rule(ui);
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 for line in app.console.iter() {

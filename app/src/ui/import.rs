@@ -17,7 +17,8 @@ const PROJECT_EXT: &str = "nestproj";
 /// something real to nest without hunting for a DXF, and a "is it slow for
 /// you too?" question has a shared starting point.
 struct Preset {
-    /// Untranslated on purpose: these name fixtures, not UI concepts.
+    /// i18n keys (`preset_*` and `preset_*_hint`), so the names and hovers
+    /// translate with the rest of the UI.
     name: &'static str,
     hint: &'static str,
     files: &'static [(&'static str, &'static [u8])],
@@ -34,50 +35,64 @@ macro_rules! fixture {
 }
 
 const PRESETS: [Preset; 4] = [
-    Preset { name: "TILE", hint: "one interlocking tile x60 - the shape the engine nests densest", files: &[fixture!("one.dxf")], sheet: (1500.0, 1500.0), qty: 60 },
-    Preset { name: "MIX", hint: "two unrelated profiles x40 each - tests mixing parts on a sheet", files: &[fixture!("two.dxf"), fixture!("three.dxf")], sheet: (2440.0, 1220.0), qty: 40 },
-    Preset { name: "BENCH", hint: "the four benchmark parts x100 each - the job bench.sh measures", files: &[fixture!("nestTest01.dxf"), fixture!("nestTest02.dxf"), fixture!("nestTest03.dxf"), fixture!("nestTest04.dxf")], sheet: (1500.0, 1500.0), qty: 100 },
-    Preset { name: "CURVES", hint: "small fillets and splines x30 - tests curve tessellation", files: &[fixture!("fillets.dxf"), fixture!("curvy.dxf")], sheet: (500.0, 500.0), qty: 30 },
+    Preset { name: "preset_tile", hint: "preset_tile_hint", files: &[fixture!("one.dxf")], sheet: (1500.0, 1500.0), qty: 60 },
+    Preset { name: "preset_mix", hint: "preset_mix_hint", files: &[fixture!("two.dxf"), fixture!("three.dxf")], sheet: (2440.0, 1220.0), qty: 40 },
+    Preset { name: "preset_bench", hint: "preset_bench_hint", files: &[fixture!("nestTest01.dxf"), fixture!("nestTest02.dxf"), fixture!("nestTest03.dxf"), fixture!("nestTest04.dxf")], sheet: (1500.0, 1500.0), qty: 100 },
+    Preset { name: "preset_curves", hint: "preset_curves_hint", files: &[fixture!("fillets.dxf"), fixture!("curvy.dxf")], sheet: (500.0, 500.0), qty: 30 },
 ];
 
 pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     shell::panel_frame(ui, |ui| {
-        shell::heading(app, ui, "01", "heading_import_text");
-        shell::heading_rule(ui);
+        // Once shapes exist the step folds to its heading row, unless the
+        // user has opened it back up with the disclosure.
+        let collapsed = !app.shapes.is_empty() && !app.import_open;
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new(app.t("tolerance_label")).color(theme::DIM()));
-            ui.add(shell::number(&mut app.cfg.curve_tolerance, 0.05, 0.01..=10.0));
+            shell::heading(app, ui, "01", "heading_import_text");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !app.shapes.is_empty() {
+                    let name = app.t("heading_import_text");
+                    shell::disclosure(ui, &mut app.import_open, name);
+                }
+                if collapsed {
+                    browse_button(app, ui);
+                }
+            });
+        });
 
-            let enabled = app.importing == 0 && !app.controls_locked();
-            if ui.add_enabled(enabled, egui::Button::new(shell::accent(app.t("btn_browse")).strong().family(theme::heavy()))).clicked() {
-                browse(app);
-            }
-            if app.importing > 0 {
-                ui.spinner();
-                let msg = app.tv("import_importing", &[("n", &app.importing.to_string())]);
-                ui.label(RichText::new(msg).color(theme::DIM()));
-            }
-        })
-        .response
-        .on_hover_text(app.t("tolerance_tooltip"));
+        if collapsed {
+            shell::status_label(ui, &app.import_status);
+            return;
+        }
+        shell::heading_rule(ui);
 
         // The drop target. egui reports hovered files globally rather than
         // per-widget, so this is a painted affordance, not a hit-tested one -
         // a file dropped anywhere on the window counts, which is what people
-        // actually do.
+        // actually do. The accessible label is what a screen reader gets.
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::hover());
+        let text = app.t("dropzone_text");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, if hovering { theme::ACCENT().gamma_multiply(0.25) } else { theme::WELL() });
         theme::hairline(&painter, rect, if hovering { theme::ACCENT() } else { theme::LINE() }, if hovering { 2.0 } else { 1.0 });
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            app.t("dropzone_text"),
+            text,
             egui::TextStyle::Body.resolve(ui.style()),
             if hovering { theme::ACCENT() } else { theme::DIM() },
         );
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            browse_button(app, ui);
+            ui.add_space(16.0);
+            let label = ui.label(RichText::new(app.t("tolerance_label")).color(theme::DIM()));
+            let field = ui.add(shell::number(&mut app.cfg.curve_tolerance, 0.05, 0.01..=10.0));
+            shell::help_bubble(label.union(field), app.t("tolerance_label"), app.t("tolerance_tooltip"));
+        });
 
         ui.add_space(8.0);
         ui.label(RichText::new(app.t("rect_hint")).color(theme::DIM()).small());
@@ -98,7 +113,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let enabled = app.importing == 0 && !app.controls_locked();
             for preset in &PRESETS {
-                if ui.add_enabled(enabled, egui::Button::new(preset.name)).on_hover_text(preset.hint).clicked() {
+                if ui.add_enabled(enabled, egui::Button::new(app.t(preset.name))).on_hover_text(app.t(preset.hint)).clicked() {
                     load_preset(app, preset);
                 }
             }
@@ -106,6 +121,20 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
 
         shell::status_label(ui, &app.import_status);
     });
+}
+
+/// The BROWSE button and, while a batch is in flight, its spinner and count.
+/// Shared by the heading row (collapsed) and the drop-zone row (expanded).
+fn browse_button(app: &mut App, ui: &mut egui::Ui) {
+    let enabled = app.importing == 0 && !app.controls_locked();
+    if ui.add_enabled(enabled, egui::Button::new(shell::accent(app.t("btn_browse")).strong().family(theme::heavy()))).clicked() {
+        browse(app);
+    }
+    if app.importing > 0 {
+        ui.spinner();
+        let msg = app.tv("import_importing", &[("n", &app.importing.to_string())]);
+        ui.label(RichText::new(msg).color(theme::DIM()));
+    }
 }
 
 fn browse(app: &mut App) {
