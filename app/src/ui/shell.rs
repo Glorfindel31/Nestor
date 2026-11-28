@@ -565,11 +565,13 @@ pub fn help_bubble(response: egui::Response, title: &str, body: &str) -> egui::R
     })
 }
 
-/// Width of a CONFIGURE row's label column, shared by `number_row` and the
-/// rows in `ui::config` that build themselves.
+/// Width of a CONFIGURE row's label column, shared by `number_row`,
+/// `scale_row` and the three rows in `ui::config` that build themselves (the
+/// cleanup text field, the placement dropdown, the dominant-area slider).
 ///
-/// Wide enough for the longest English label at Normal text scale. A longer
-/// translation, or Large scale, overflows it and pushes that row's controls right - preferable to truncating a label
+/// Wide enough for the longest English label at Normal text scale
+/// (`STARTING GENERATIONS`). A longer translation, or Large scale, overflows
+/// it and pushes that row's controls right - preferable to truncating a label
 /// the operator has to read.
 pub const LABEL_W: f32 = 226.0;
 
@@ -590,6 +592,36 @@ pub fn number_row<T: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, toolt
     help_bubble(row, label, tooltip);
 }
 
+/// A sliding on/off switch.
+///
+/// egui ships a checkbox and nothing else, and a tick beside a tick (the
+/// mirror row already has one) reads as two of the same control doing
+/// unrelated things. A switch says "this mode is on" where a tick says "I
+/// selected this", which is what the four scaling rows actually mean.
+pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, name: &str) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(32.0, 16.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        // Animated, so the knob visibly travels: the state changed *because
+        // you clicked it* is worth half a frame of motion, and a switch that
+        // teleports reads as a redraw glitch.
+        let how = ui.ctx().animate_bool_responsive(response.id, *on);
+        let radius = rect.height() / 2.0;
+        let track = if *on { theme::ACCENT() } else { theme::DIM().gamma_multiply(0.4) };
+        ui.painter().rect_filled(rect, radius, track);
+        let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how);
+        ui.painter().circle_filled(egui::pos2(cx, rect.center().y), radius - 2.5, theme::TEXT());
+    }
+    // Announced as a checked checkbox named after its row: a screen reader
+    // otherwise hears an unlabelled click target with no state.
+    let state = *on;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, name));
+    response
+}
+
 /// The DIM label that starts a CONFIGURE row, left-aligned in a fixed
 /// `LABEL_W` column so every row's controls line up on the same x.
 pub fn row_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -598,6 +630,45 @@ pub fn row_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
         ui.label(RichText::new(text).color(theme::DIM()))
     })
     .inner
+}
+
+/// A `number_row` for one of the four options the run escalation may grow:
+/// the value, how much it gains per run, and the switch that turns that
+/// growth on. See `dto::RunScales` for why only four options have this.
+#[allow(clippy::too_many_arguments)]
+pub fn scale_row<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    label: &str,
+    tooltip: &str,
+    step_tooltip: &str,
+    switch_tooltip: &str,
+    value: &mut T,
+    speed: f64,
+    range: std::ops::RangeInclusive<T>,
+    scale: &mut crate::dto::RunScale,
+) {
+    let row = ui
+        .horizontal(|ui| {
+            let name = row_label(ui, label);
+            let field = ui.add_sized([VALUE_W, 20.0], number(value, speed, range));
+
+            // Greyed rather than hidden while the switch is off: the number is
+            // still there and comes straight back, so switching off is not the
+            // same as losing what you dialled in.
+            ui.add_enabled_ui(scale.on, |ui| {
+                // A `u32`, so the widget cannot offer a fraction in the first
+                // place: three of the four knobs this grows are counts, and
+                // "+1.5 rotations" is not a thing.
+                ui.add_sized([54.0, 20.0], egui::DragValue::new(&mut scale.step).speed(0.1).range(0..=100).prefix("+"))
+            })
+            .inner
+            .on_hover_text(step_tooltip);
+            toggle_switch(ui, &mut scale.on, label).on_hover_text(switch_tooltip);
+
+            name.union(field)
+        })
+        .inner;
+    help_bubble(row, label, tooltip);
 }
 
 /// A dropdown over a fixed set of variants, each labelled through `t()`.
