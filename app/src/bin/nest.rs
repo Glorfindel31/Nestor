@@ -233,7 +233,26 @@ fn run() -> Result<bool, String> {
             }
             shapes
         } else {
-            commands::import_dxf(file, opts.config.curve_tolerance)?
+            let (shapes, report) = commands::import_dxf_with_report(file, opts.config.curve_tolerance, true)?;
+            // stderr for the same reason as the SVG warning above.
+            for (kind, count) in &report.unsupported {
+                eprintln!("nest: warning: {file}: {count} x {kind} could not be read and were left out");
+            }
+            let notes = [
+                (report.tilted, "entities outside the XY plane left out"),
+                (report.open_edges, "loose edges closed into no outline and were left out"),
+                (report.duplicates, "outlines or edges drawn twice - copies dropped"),
+            ];
+            for (count, what) in notes.into_iter().filter(|(n, _)| *n > 0) {
+                eprintln!("nest: warning: {file}: {count} {what}");
+            }
+            if report.healed_gaps > 0 {
+                eprintln!("nest: warning: {file}: {} gaps up to {:.2} mm closed with a straight line", report.healed_gaps, report.widest_heal);
+            }
+            if let Some(unit) = report.converted_from {
+                eprintln!("nest: warning: {file}: drawn in {unit}, converted to mm");
+            }
+            shapes
         };
         if shapes.is_empty() {
             return Err(format!("{file}: no closed profiles found"));

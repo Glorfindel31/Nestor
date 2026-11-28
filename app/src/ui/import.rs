@@ -151,7 +151,7 @@ fn dispatch(app: &mut App, paths: Vec<std::path::PathBuf>, svg_unit: Option<Stri
     app.importing = paths.len();
     let msg = app.tv("import_importing", &[("n", &paths.len().to_string())]);
     app.import_status.ok(msg);
-    app.worker.import(paths, app.cfg.curve_tolerance, svg_unit);
+    app.worker.import(paths, app.cfg.curve_tolerance, svg_unit, app.prefs.dxf_read_units);
 }
 
 /// Writes the shapes table and the current config out as one job file.
@@ -193,7 +193,7 @@ pub fn save_project(app: &mut App) {
 pub fn open_project(app: &mut App) {
     let Some(path) = rfd::FileDialog::new().add_filter("Nestor job", &[PROJECT_EXT]).pick_file() else { return };
     app.import_status.ok(app.t("project_opening"));
-    app.worker.open_project(path);
+    app.worker.open_project(path, app.prefs.dxf_read_units);
 }
 
 /// Metric only, and deliberately so: an SVG's own `width`/`height` may be

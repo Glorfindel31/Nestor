@@ -238,24 +238,46 @@ fn normalise_orientation(tree: Vec<geometry::dxf_import::LayeredPolygon>) -> Vec
 /// along in that node's own `texts`, surviving rotation/placement/export the
 /// same way a hole does. See `geometry::dxf_import`'s module doc comment.
 pub fn import_dxf(path: &str, curve_tolerance: f64) -> Result<Vec<PolygonDto>, String> {
-    let drawing = Drawing::load_file(path).map_err(|e| format!("couldn't parse {path} as DXF: {e}"))?;
+    import_dxf_with_report(path, curve_tolerance, true).map(|(shapes, _)| shapes)
+}
 
-    // `expand_inserts` first: a block reference carries only a block *name*,
-    // and block bodies aren't in `drawing.entities()` at all, so anything
-    // drawn inside a block is invisible to every pass below until it's been
-    // expanded into real model-space geometry. A drawing with no blocks comes
-    // back from this unchanged.
-    let entities = geometry::dxf_import::expand_inserts(&drawing, curve_tolerance);
-    // `_chained`, not `entities_to_polygons`: a profile drawn as loose
-    // LINE/ARC segments (or several open polylines meeting end to end) is only
-    // a closed shape once those pieces are walked in order - see that
-    // function's doc comment.
-    let flat = geometry::dxf_import::entities_to_polygons_chained(entities.iter(), curve_tolerance);
-    let texts = geometry::dxf_import::entities_to_texts(entities.iter());
-    let mut tree = geometry::dxf_import::build_polygon_tree(flat);
-    geometry::dxf_import::attach_texts(&mut tree, texts);
+/// `import_dxf`, plus what the import left out or changed - see
+/// `geometry::dxf_import::ImportReport`. `read_units` converts a drawing
+/// whose `$INSUNITS` says inches (cm, m, ...) to millimetres; off, every
+/// coordinate is taken as millimetres whatever the header says - the way out
+/// for a metric drawing started from an imperial template.
+pub fn import_dxf_with_report(path: &str, curve_tolerance: f64, read_units: bool) -> Result<(Vec<PolygonDto>, geometry::dxf_import::ImportReport), String> {
+    let encoding = std::fs::read(path).map(|bytes| code_page_encoding(&bytes[..bytes.len().min(64 * 1024)])).unwrap_or(encoding_rs::WINDOWS_1252);
+    let drawing = Drawing::load_file_with_encoding(path, encoding).map_err(|e| format!("couldn't parse {path} as DXF: {e}"))?;
+    let (tree, report) = geometry::dxf_import::import_drawing(&drawing, curve_tolerance, read_units);
+    Ok((normalise_orientation(tree).iter().map(PolygonDto::from).collect(), report))
+}
 
-    Ok(normalise_orientation(tree).iter().map(PolygonDto::from).collect())
+/// The text encoding a pre-2007 DXF declares in `$DWGCODEPAGE`. The `dxf`
+/// crate reads every such file as cp1252 (and switches to UTF-8 by itself for
+/// R2007+), so a Cyrillic or Japanese drawing's layer names arrive garbled
+/// and its layer-to-role mapping silently misses. Anything unrecognised -
+/// including a binary DXF, whose bytes are not lines - stays cp1252.
+fn code_page_encoding(head: &[u8]) -> &'static encoding_rs::Encoding {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        if line != "$DWGCODEPAGE" {
+            continue;
+        }
+        let _group_code = lines.next();
+        let page = lines.next().unwrap_or("").to_ascii_uppercase();
+        let number = page.trim_start_matches("ANSI_").trim_start_matches("DOS");
+        let label = match number {
+            "932" => "shift_jis".to_string(),
+            "936" => "gbk".to_string(),
+            "949" => "euc-kr".to_string(),
+            "950" => "big5".to_string(),
+            n => format!("windows-{n}"),
+        };
+        return encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252);
+    }
+    encoding_rs::WINDOWS_1252
 }
 
 /// Reads an SVG file from disk and returns its closed profiles as a
@@ -866,7 +888,7 @@ pub fn load_project(path: &str) -> Result<crate::dto::ProjectFile, String> {
 /// could be resolved neither way is dropped, with a warning naming it.
 /// Returns the shapes and those warnings.
 #[must_use]
-pub fn resolve_project(project: crate::dto::ProjectFile) -> (Vec<crate::dto::ProjectShape>, Vec<String>) {
+pub fn resolve_project(project: crate::dto::ProjectFile, read_dxf_units: bool) -> (Vec<crate::dto::ProjectShape>, Vec<String>) {
     let tolerance = project.config.curve_tolerance;
     let mut warnings = Vec::new();
     // One import per file, however many shapes came off it: a ten-part
@@ -887,7 +909,7 @@ pub fn resolve_project(project: crate::dto::ProjectFile) -> (Vec<crate::dto::Pro
                     if src.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
                         import_svg(&p, tolerance, src.svg_unit.as_deref()).map(|(shapes, _)| shapes)
                     } else {
-                        import_dxf(&p, tolerance)
+                        import_dxf_with_report(&p, tolerance, read_dxf_units).map(|(shapes, _)| shapes)
                     }
                 })
                 .as_ref();
@@ -1839,7 +1861,7 @@ mod tests {
             }],
         };
 
-        let (shapes, warnings) = resolve_project(project);
+        let (shapes, warnings) = resolve_project(project, true);
         assert!(warnings.is_empty(), "a job whose drawing is right where it left it must not warn: {warnings:?}");
         let shape = shapes.first().expect("the shape must survive");
         assert_eq!(shape.polygon.as_ref().expect("resolved").points.len(), first.points.len(), "the disk version must win over the saved copy");
@@ -1866,14 +1888,14 @@ mod tests {
             filler: false, price: 0.0,
         };
 
-        let (shapes, warnings) = resolve_project(crate::dto::ProjectFile { version: 1, config: config(1), shapes: vec![shape(Some(square_dto(9.0)))] });
+        let (shapes, warnings) = resolve_project(crate::dto::ProjectFile { version: 1, config: config(1), shapes: vec![shape(Some(square_dto(9.0)))] }, true);
         assert_eq!(shapes.len(), 1, "the saved copy must keep the row alive");
         assert_eq!(shapes[0].polygon.as_ref().expect("resolved").area(), 81.0);
         assert_eq!(warnings.len(), 1, "and it must be reported, never silently substituted");
 
         // Saved without geometry, and the drawing is gone: the row cannot be
         // recovered at all, so it is dropped by name rather than kept empty.
-        let (shapes, warnings) = resolve_project(crate::dto::ProjectFile { version: 1, config: config(1), shapes: vec![shape(None)] });
+        let (shapes, warnings) = resolve_project(crate::dto::ProjectFile { version: 1, config: config(1), shapes: vec![shape(None)] }, true);
         assert!(shapes.is_empty());
         assert_eq!(warnings.len(), 2, "one for the missing file, one for the dropped row: {warnings:?}");
     }
@@ -1915,7 +1937,7 @@ mod tests {
         };
 
         write("");
-        let (before, warnings) = resolve_project(project());
+        let (before, warnings) = resolve_project(project(), true);
         assert!(warnings.is_empty(), "{warnings:?}");
         let area = before[0].polygon.as_ref().expect("resolved").area();
         assert!((area - 900.0).abs() < 1e-6, "expected layer B's 30x30 rect, got area {area}");
@@ -1923,7 +1945,7 @@ mod tests {
         // The edit the whole feature exists for: another part appears in the
         // drawing, ahead of the one this row points at.
         write(r#"<rect x="0" y="0" width="5" height="5"/>"#);
-        let (after, warnings) = resolve_project(project());
+        let (after, warnings) = resolve_project(project(), true);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(after[0].polygon.as_ref().expect("resolved").area(), area, "the row must still resolve to layer B's shape");
     }

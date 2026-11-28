@@ -2992,6 +2992,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "encoding_rs",
  "geometry",
  "nesting",
  "rayon",

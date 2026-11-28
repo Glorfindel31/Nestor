@@ -47,6 +47,13 @@ pub struct Prefs {
     /// over the saved copy, so this only ever adds a fallback.
     pub project_geometry: bool,
 
+    /// Read a DXF's `$INSUNITS` header and convert inches/cm/m to mm. On by
+    /// default, because a drawing from an imperial template is the common
+    /// case. Off is the way out for a metric drawing started from an
+    /// imperial template: every DXF is then taken as mm, whatever its header
+    /// says.
+    pub dxf_read_units: bool,
+
     /// Warn about pieces too short to sit under both hold-down rollers.
     ///
     /// Off by default, and when off nothing about it shows anywhere: no
@@ -77,6 +84,7 @@ impl Default for Prefs {
             live_view: false,
             sound_on_finish: true,
             project_geometry: true,
+            dxf_read_units: true,
             rollers_on: false,
             roller_gap: 200.0,
             roller_along_x: true,

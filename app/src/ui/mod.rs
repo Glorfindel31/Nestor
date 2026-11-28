@@ -474,6 +474,37 @@ impl App {
         tv(self.prefs.lang, key, vars)
     }
 
+    /// One line per thing a DXF import left out or changed, each only when
+    /// its count is non-zero. The bool is true for a warning - something the
+    /// person may need to fix in the drawing - and false for a plain note.
+    fn import_report_lines(&self, file: &str, r: &geometry::dxf_import::ImportReport) -> Vec<(bool, String)> {
+        let mut lines = Vec::new();
+        if !r.unsupported.is_empty() {
+            let list = r.unsupported.iter().map(|(kind, count)| format!("{count} × {kind}")).collect::<Vec<_>>().join(", ");
+            lines.push((true, self.tv("import_report_unsupported", &[("file", file), ("list", &list)])));
+        }
+        if r.tilted > 0 {
+            lines.push((true, self.tv("import_report_tilted", &[("file", file), ("n", &r.tilted.to_string())])));
+        }
+        if r.open_edges > 0 {
+            lines.push((true, self.tv("import_report_open", &[("file", file), ("n", &r.open_edges.to_string())])));
+        }
+        if r.healed_gaps > 0 {
+            let (n, gap) = (r.healed_gaps.to_string(), format!("{:.2}", r.widest_heal));
+            lines.push((true, self.tv("import_report_healed", &[("file", file), ("n", &n), ("gap", &gap)])));
+        }
+        if r.duplicates > 0 {
+            lines.push((true, self.tv("import_report_duplicates", &[("file", file), ("n", &r.duplicates.to_string())])));
+        }
+        if let Some(unit) = r.converted_from {
+            lines.push((true, self.tv("import_report_units", &[("file", file), ("unit", unit)])));
+        }
+        if r.hidden > 0 {
+            lines.push((false, self.tv("import_report_hidden", &[("file", file), ("n", &r.hidden.to_string())])));
+        }
+        lines
+    }
+
     /// True while a run is in flight. The web UI locked the RESULT panel too,
     /// not just the inputs, and that is deliberate: without it a repack or an
     /// export could mix the previous run's placements with the new run's
@@ -492,7 +523,7 @@ impl App {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Imported { file, path, svg_unit, shapes, size_guessed } => {
+            Msg::Imported { file, path, svg_unit, shapes, size_guessed, report } => {
                 self.console.log(console::Kind::Plain, format!("imported {} shape(s) from {file}", shapes.len()));
                 if size_guessed {
                     // Loud on purpose: this is the one import that succeeds
@@ -502,6 +533,21 @@ impl App {
                     let warning = self.tv("import_size_guessed", &[("file", &file)]);
                     self.console.error(warning.clone());
                     self.import_status.err(warning);
+                }
+                // What a DXF import left out or changed. The first warning
+                // also takes the status line, unless the size warning above
+                // already has it.
+                let mut status_taken = size_guessed;
+                for (is_warning, text) in self.import_report_lines(&file, &report) {
+                    if is_warning {
+                        self.console.error(text.clone());
+                        if !status_taken {
+                            self.import_status.err(text);
+                            status_taken = true;
+                        }
+                    } else {
+                        self.console.log(console::Kind::Plain, text);
+                    }
                 }
                 self.imported_this_batch += shapes.len();
                 // Layer-local ordinal, counted as the file yields shapes -

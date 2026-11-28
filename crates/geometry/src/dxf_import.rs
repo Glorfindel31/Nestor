@@ -7,22 +7,30 @@
 //!
 //! Supported, one entity to one profile (`entity_to_polygon`): `LWPOLYLINE`
 //! and the older `POLYLINE`, both closed and both including bulge/arc
-//! segments, `CIRCLE`, and full-sweep `ARC` (treated as a circle, same as
-//! SVG's isCircle handling for a `<circle>`-equivalent full arc).
+//! segments, `CIRCLE`, full-sweep `ARC` (treated as a circle, same as
+//! SVG's isCircle handling for a `<circle>`-equivalent full arc), closed
+//! `SPLINE` (control net or fit points only) and full `ELLIPSE`.
 //!
 //! Supported across entities (`entities_to_polygons_chained`): a profile that
 //! only becomes closed once loose `LINE`s, partial `ARC`s and open polylines
-//! are walked end to end. That is a graph walk over what the per-entity pass
-//! rejected, so it is a second pass rather than another match arm - see
+//! (and partial ellipses, open splines) are walked end to end. That is a
+//! planar-graph face search over what the per-entity pass rejected - overlaps
+//! and T-junctions noded, duplicates dropped, gaps under `HEAL_RADIUS`
+//! closed - so it is a second pass rather than another match arm - see
 //! `chain_edges`.
 //!
 //! Supported before either (`expand_inserts`): `INSERT` block references,
 //! including nested blocks and the `MINSERT` array form. Block bodies live in
 //! `Drawing::blocks()`, not `Drawing::entities()`, so this needs the whole
-//! drawing rather than an entity iterator.
+//! drawing rather than an entity iterator. The same pass takes each entity's
+//! OCS to world (a `-Z` extrusion is a mirror), applies `$INSUNITS`, and
+//! leaves out what never reaches a cutter (paper space, hidden, layers off).
+//! `import_drawing` runs the lot and returns an `ImportReport` of everything
+//! left out or changed.
 //!
-//! Still not supported: `ELLIPSE`; 3D polylines and polyface meshes are
-//! rejected deliberately rather than flattened onto XY. A `SPLINE` imports
+//! Still not supported: entities in a tilted plane, 3D polylines and
+//! polyface meshes - all rejected deliberately rather than flattened onto
+//! XY, and counted in the report. A `SPLINE` imports
 //! (see below) but has no arc form, so it exports as its tessellation - a
 //! bulge cannot describe it. A ring produced by chaining *does* now carry a
 //! `real_boundary`, rebuilt from the arcs among its segments (`Edge::real`),
@@ -442,6 +450,12 @@ fn polyline_profile(verts: &[RealVertex], is_closed: bool, layer: String, tolera
 /// that entirely.
 #[must_use]
 pub fn tessellate_spline(spline: &dxf::entities::Spline, tolerance: f64) -> Vec<Point> {
+    // A spline drawn "by fit points" may be saved with only the points it
+    // passes through and no control net at all - AutoCAD does this.
+    if spline.control_points.is_empty() && spline.fit_points.len() >= 2 {
+        let fit: Vec<Point> = spline.fit_points.iter().map(|p| Point::new(p.x, p.y)).collect();
+        return interpolate_fit_points(&fit, spline.is_closed() || spline.is_periodic(), tolerance);
+    }
     let degree = spline.degree_of_curve.max(1) as usize;
     let control: Vec<Point> = spline.control_points.iter().map(|p| Point::new(p.x, p.y)).collect();
     let knots = &spline.knot_values;
@@ -525,6 +539,105 @@ fn de_boor(t: f64, degree: usize, control: &[Point], knots: &[f64], weights: Opt
     }
 }
 
+/// A smooth curve through `fit`, for a fit-point-only spline. Centripetal
+/// Catmull-Rom, not the exact cubic AutoCAD solves for: it passes through
+/// every fit point and cannot overshoot or cusp on uneven spacing, and the
+/// difference between the two is far inside a cutting tolerance.
+/// A closed curve comes back without its first point repeated.
+fn interpolate_fit_points(fit: &[Point], closed: bool, tolerance: f64) -> Vec<Point> {
+    let mut p = fit.to_vec();
+    p.dedup_by(|a, b| a.within_distance(*b, 1e-9));
+    if closed && p.len() > 2 && p[0].within_distance(p[p.len() - 1], 1e-9) {
+        p.pop();
+    }
+    let n = p.len();
+    if n < 2 {
+        return p;
+    }
+    // Past an open end, mirror the neighbour through the endpoint, so the end
+    // segment leaves along its own chord.
+    let at = |i: isize| -> Point {
+        if closed {
+            p[i.rem_euclid(n as isize) as usize]
+        } else if i < 0 {
+            Point::new(2.0 * p[0].x - p[1].x, 2.0 * p[0].y - p[1].y)
+        } else if i as usize >= n {
+            Point::new(2.0 * p[n - 1].x - p[n - 2].x, 2.0 * p[n - 1].y - p[n - 2].y)
+        } else {
+            p[i as usize]
+        }
+    };
+    let segments = if closed { n } else { n - 1 };
+    let mut out = Vec::new();
+    for i in 0..segments as isize {
+        let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+        let steps = segment_count(std::f64::consts::FRAC_PI_2, p1.distance_to(p2), tolerance).max(4);
+        for k in 0..steps {
+            out.push(catmull_rom(p0, p1, p2, p3, k as f64 / steps as f64));
+        }
+    }
+    if !closed {
+        out.push(p[n - 1]);
+    }
+    out
+}
+
+/// One point on the centripetal Catmull-Rom segment from `p1` to `p2`
+/// (Barry-Goldman pyramid), `u` in `0..=1`.
+fn catmull_rom(p0: Point, p1: Point, p2: Point, p3: Point, u: f64) -> Point {
+    let knot = |a: Point, b: Point| a.distance_to(b).sqrt().max(1e-9);
+    let (t0, t1) = (0.0, knot(p0, p1));
+    let t2 = t1 + knot(p1, p2);
+    let t3 = t2 + knot(p2, p3);
+    let t = t1 + (t2 - t1) * u;
+    let lerp = |a: Point, b: Point, ta: f64, tb: f64| {
+        let w = (t - ta) / (tb - ta);
+        Point::new(a.x + (b.x - a.x) * w, a.y + (b.y - a.y) * w)
+    };
+    let (a1, a2, a3) = (lerp(p0, p1, t0, t1), lerp(p1, p2, t1, t2), lerp(p2, p3, t2, t3));
+    let (b1, b2) = (lerp(a1, a2, t0, t2), lerp(a2, a3, t1, t3));
+    lerp(b1, b2, t1, t2)
+}
+
+/// Samples a DXF `ELLIPSE`, returning the points and whether it is a full
+/// loop (closed, no repeated end point) or an arc (both ends included).
+///
+/// Centre and major axis are world coordinates; the minor axis is
+/// `normal x major` scaled by the ratio, and the parameter runs
+/// counter-clockwise about the normal - so a `-Z` ellipse runs clockwise in
+/// the XY plane, which is all the OCS handling an ellipse needs.
+fn tessellate_ellipse(ellipse: &dxf::entities::Ellipse, tolerance: f64) -> (Vec<Point>, bool) {
+    let (mx, my) = (ellipse.major_axis.x, ellipse.major_axis.y);
+    let a = mx.hypot(my);
+    let ratio = ellipse.minor_axis_ratio.abs();
+    if a < 1e-12 || ratio < 1e-12 {
+        return (Vec::new(), false);
+    }
+    let s = if ellipse.normal.z < 0.0 { -1.0 } else { 1.0 };
+    let (nx, ny) = (-s * my * ratio, s * mx * ratio);
+    let tau = std::f64::consts::TAU;
+    let mut sweep = (ellipse.end_parameter - ellipse.start_parameter).rem_euclid(tau);
+    let full = sweep < 1e-9 || tau - sweep < 1e-9;
+    if full {
+        sweep = tau;
+    }
+    // In parameter space the chord error is bounded by |second derivative| <= a,
+    // so budget against the major radius - with the relative cap taken from
+    // the minor one, so a thin ellipse is not flattened at its tight ends.
+    let b = a * ratio;
+    let n = segment_count(sweep, a.max(b), tolerance.min(MAX_RELATIVE_SAGITTA * a.min(b)));
+    let count = if full { n } else { n + 1 };
+    let (cx, cy) = (ellipse.center.x, ellipse.center.y);
+    let points = (0..count)
+        .map(|i| {
+            let t = ellipse.start_parameter + sweep * (i as f64) / (n as f64);
+            let (sin, cos) = t.sin_cos();
+            Point::new(cx + cos * mx + sin * nx, cy + cos * my + sin * ny)
+        })
+        .collect();
+    (points, full)
+}
+
 /// Whether a sampled spline comes back to where it started.
 ///
 /// The `is_closed` flag is the documented way to say so and real files do not
@@ -597,6 +710,10 @@ pub fn entity_to_polygon(entity: &Entity, curve_tolerance: f64) -> Option<Layere
             };
             Some(LayeredPolygon::new(points, layer, Some(meta)))
         }
+        EntityType::Ellipse(ellipse) => match tessellate_ellipse(ellipse, curve_tolerance) {
+            (points, true) if points.len() >= 3 => Some(LayeredPolygon::new(points, layer, None)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -718,22 +835,73 @@ fn entity_to_edge(entity: &Entity, curve_tolerance: f64) -> Option<Edge> {
         EntityType::Polyline(poly) if !poly.is_3d_polyline() && !poly.is_3d_polygon_mesh() && !poly.is_polyface_mesh() => {
             open_polyline_edge(&polyline_real_vertices(poly), poly.is_closed(), layer, curve_tolerance)
         }
+        EntityType::Ellipse(ellipse) => match tessellate_ellipse(ellipse, curve_tolerance) {
+            (points, false) if points.len() >= 2 => Some(Edge::straight(points, layer)),
+            _ => None,
+        },
         _ => None,
     }
 }
+
+/// What an import left out or changed. Every one of these used to be silent,
+/// and a part that quietly loses a hole, or a file that quietly imports
+/// nothing, reads to the user as "the app can't open my DXF".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportReport {
+    /// Entity kinds nothing here turns into geometry (`3DSOLID`, `REGION`,
+    /// a 3D polyline...), and how many of each were dropped.
+    pub unsupported: std::collections::BTreeMap<String, usize>,
+    /// Left out on purpose because it never reaches a cutter: paper space,
+    /// invisible entities, layers switched off, DEFPOINTS.
+    pub hidden: usize,
+    /// Planar entities drawn in a plane other than XY - dropped, not flattened.
+    pub tilted: usize,
+    /// Loose edges that closed into no outline, even after healing.
+    pub open_edges: usize,
+    /// Gaps between loose edges closed with a straight segment, and the widest.
+    pub healed_gaps: usize,
+    pub widest_heal: f64,
+    /// Outlines or edges drawn more than once; the copies were dropped.
+    pub duplicates: usize,
+    /// The `$INSUNITS` unit the drawing was converted to millimetres from,
+    /// when it was not millimetres or unitless.
+    pub converted_from: Option<&'static str>,
+}
+
+impl ImportReport {
+    /// Nothing the user needs to hear about. `hidden` alone does not count:
+    /// leaving out a title block is the import working, not a warning.
+    pub fn is_clean(&self) -> bool {
+        self.unsupported.is_empty() && self.tilted == 0 && self.open_edges == 0 && self.healed_gaps == 0 && self.duplicates == 0 && self.converted_from.is_none()
+    }
+}
+
+/// Endpoint gaps up to this many millimetres are closed with a straight
+/// segment - a drafting slip, not a design. Every heal is reported, so a
+/// wrong one is visible rather than silently fabricated material.
+const HEAL_RADIUS: f64 = 1.0;
 
 /// Joins open edges into closed rings: the case where a profile only exists
 /// once its `LINE`/`ARC`/open-polyline pieces are walked end to end. Real CAD
 /// files export profiles this way constantly, and every one of those entities
 /// is individually meaningless to `entity_to_polygon`.
 ///
-/// Greedy walk, not a global optimisation: take any unused edge, keep
-/// extending from its tail by whichever unused neighbour touches it within
-/// `epsilon`, and emit a ring the moment the walk arrives back at its own
-/// start. A walk that runs out of neighbours without closing is
-/// **discarded** - an unclosed chain is not a profile, and inventing a
-/// closing segment for it would silently fabricate material that isn't in
-/// the drawing.
+/// The edges are a planar graph, and the profiles are its faces:
+///
+/// 1. endpoints within `epsilon` are one node;
+/// 2. a straight edge passing through a dangling node is split there - that
+///    is what an overlap (`0-60` and `40-100` along one side) or a T-junction
+///    looks like before it is noded;
+/// 3. an edge drawn twice between the same two nodes is kept once;
+/// 4. dangling ends within `HEAL_RADIUS` of each other are joined, closest
+///    pair first;
+/// 5. edges still hanging off a dead end are pruned - an unclosed chain is
+///    not a profile;
+/// 6. each bounded face is traced by always taking the next edge clockwise
+///    from the one just arrived along.
+///
+/// So two parts drawn with one shared (common-line) edge come back as two
+/// parts, and a rectangle with a line across it as two cells.
 ///
 /// **Chaining never crosses layers.** Layer identity has to survive import
 /// (cut/etch/drill are different operations), so a `CUT` line and a `DRILL`
@@ -743,96 +911,406 @@ fn entity_to_edge(entity: &Entity, curve_tolerance: f64) -> Option<Edge> {
 /// `curve_tolerance` (see `entities_to_polygons_chained`), **not** from
 /// `polygon::TOL`: 1e-9 is a float-noise tolerance, while real CAD endpoints
 /// that are meant to coincide routinely differ by far more than that after a
-/// round trip through another tool. A join radius that tight would reject
-/// exactly the files this pass exists to rescue.
-///
-/// ponytail: O(n^2) endpoint matching, and first-match-wins where several
-/// edges meet at one point. Real files bring hundreds of loose edges, not
-/// millions, and this runs once per import - reach for a spatial hash (and a
-/// smarter branch choice) only if a real fixture makes it hurt.
-fn chain_edges(edges: Vec<Edge>, epsilon: f64) -> Vec<LayeredPolygon> {
-    let mut used = vec![false; edges.len()];
-    let mut rings = Vec::new();
+/// round trip through another tool.
+fn chain_edges(edges: Vec<Edge>, epsilon: f64, report: &mut ImportReport) -> Vec<LayeredPolygon> {
+    let mut by_layer: std::collections::BTreeMap<String, Vec<Edge>> = std::collections::BTreeMap::new();
+    for edge in edges {
+        by_layer.entry(edge.layer.clone()).or_default().push(edge);
+    }
+    by_layer.into_values().flat_map(|edges| chain_layer(edges, epsilon, report)).collect()
+}
 
-    for seed in 0..edges.len() {
-        if used[seed] {
+/// Snaps points to shared nodes: a grid of `epsilon` cells, so each lookup
+/// checks nine cells instead of every node.
+struct Nodes {
+    points: Vec<Point>,
+    grid: std::collections::HashMap<(i64, i64), Vec<usize>>,
+    epsilon: f64,
+}
+
+impl Nodes {
+    fn cell(&self, p: Point) -> (i64, i64) {
+        ((p.x / self.epsilon).floor() as i64, (p.y / self.epsilon).floor() as i64)
+    }
+
+    fn id(&mut self, p: Point) -> usize {
+        let (cx, cy) = self.cell(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(ids) = self.grid.get(&(cx + dx, cy + dy)) {
+                    if let Some(&id) = ids.iter().find(|&&id| self.points[id].within_distance(p, self.epsilon)) {
+                        return id;
+                    }
+                }
+            }
+        }
+        self.points.push(p);
+        self.grid.entry((cx, cy)).or_default().push(self.points.len() - 1);
+        self.points.len() - 1
+    }
+}
+
+fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1e-24 {
+        return p.distance_to(a);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+    p.distance_to(Point::new(a.x + t * dx, a.y + t * dy))
+}
+
+/// One edge of the graph: its two node ids and its geometry, running from
+/// `from` to `to`, with both end points snapped onto their nodes.
+struct GraphEdge {
+    from: usize,
+    to: usize,
+    edge: Edge,
+}
+
+fn degrees(graph: &[GraphEdge], nodes: usize) -> Vec<usize> {
+    let mut deg = vec![0; nodes];
+    for g in graph {
+        deg[g.from] += 1;
+        deg[g.to] += 1;
+    }
+    deg
+}
+
+fn chain_layer(edges: Vec<Edge>, epsilon: f64, report: &mut ImportReport) -> Vec<LayeredPolygon> {
+    let mut rings = Vec::new();
+    let mut nodes = Nodes { points: Vec::new(), grid: std::collections::HashMap::new(), epsilon };
+    let mut graph: Vec<GraphEdge> = Vec::new();
+
+    // 1. Nodes. An edge that comes back to its own start is a ring already.
+    for mut edge in edges {
+        if edge.points.len() >= 4 && edge.start().within_distance(edge.end(), epsilon) {
+            rings.push(ring_from_walk(edge));
             continue;
         }
-        used[seed] = true;
-        let mut walk = edges[seed].clone();
+        let (from, to) = (nodes.id(edge.start()), nodes.id(edge.end()));
+        if from == to {
+            continue; // zero-length, or too short to be a ring
+        }
+        let last = edge.points.len() - 1;
+        edge.points[0] = nodes.points[from];
+        edge.points[last] = nodes.points[to];
+        edge.real[0].point = nodes.points[from];
+        let last_real = edge.real.len() - 1;
+        edge.real[last_real].point = nodes.points[to];
+        graph.push(GraphEdge { from, to, edge });
+    }
 
-        loop {
-            if walk.points.len() >= 4 && walk.end().within_distance(walk.start(), epsilon) {
-                // Closed. Drop the duplicated closing point - a
-                // `LayeredPolygon` never repeats its first vertex - from both
-                // representations, which end on the same vertex by
-                // construction.
-                walk.points.pop();
-                walk.real.pop();
-                let ring = LayeredPolygon::new(std::mem::take(&mut walk.points), walk.layer.clone(), None);
-                // Only worth carrying when it actually says something the
-                // tessellation doesn't. A ring of pure straight segments is
-                // already described exactly by its own points, and attaching
-                // a second, redundant description of it is just another thing
-                // that can drift out of step.
-                let curved = walk.real.iter().any(|v| v.bulge != 0.0);
-                rings.push(LayeredPolygon { real_boundary: curved.then(|| std::mem::take(&mut walk.real)), ..ring });
-                break;
+    // 2. Node straight edges at the dangling ends lying on them.
+    // ponytail: only two-point (LINE) edges are split, and only at dangling
+    // nodes - that is every overlap and T-junction a drawing makes by
+    // accident. A curve passing through a node, or a crossing at two
+    // degree-2 nodes, is left alone.
+    let mut deg = degrees(&graph, nodes.points.len());
+    for d in 0..nodes.points.len() {
+        if deg[d] != 1 {
+            continue;
+        }
+        let p = nodes.points[d];
+        let hit = graph.iter().position(|g| {
+            g.from != d && g.to != d && g.edge.points.len() == 2 && {
+                let (a, b) = (nodes.points[g.from], nodes.points[g.to]);
+                distance_to_segment(p, a, b) < epsilon && !p.within_distance(a, epsilon) && !p.within_distance(b, epsilon)
             }
-
-            let tail = walk.end();
-            let next = edges
-                .iter()
-                .enumerate()
-                .find(|(i, e)| !used[*i] && e.layer == walk.layer && (e.start().within_distance(tail, epsilon) || e.end().within_distance(tail, epsilon)));
-
-            match next {
-                Some((i, edge)) => {
-                    used[i] = true;
-                    let oriented = if edge.start().within_distance(tail, epsilon) { edge.clone() } else { edge.reversed() };
-                    // Skip the shared endpoint itself, keep the rest. The
-                    // walk's tail carries no bulge (nothing left it yet), and
-                    // the vertex being skipped is the one holding the bulge of
-                    // the segment about to be appended - so hand it over
-                    // rather than dropping it with the duplicate point.
-                    if let Some(joint) = walk.real.last_mut() {
-                        joint.bulge = oriented.real[0].bulge;
-                    }
-                    walk.points.extend_from_slice(&oriented.points[1..]);
-                    walk.real.extend_from_slice(&oriented.real[1..]);
-                }
-                // Ran out of neighbours without closing: not a profile.
-                None => break,
-            }
+        });
+        if let Some(i) = hit {
+            let g = graph.swap_remove(i);
+            let layer = g.edge.layer.clone();
+            graph.push(GraphEdge { from: g.from, to: d, edge: Edge::straight(vec![nodes.points[g.from], p], layer.clone()) });
+            graph.push(GraphEdge { from: d, to: g.to, edge: Edge::straight(vec![p, nodes.points[g.to]], layer) });
+            deg[d] += 2;
         }
     }
 
+    // 3. The same edge drawn twice. Same node pair and the same path between
+    // them - compared by the mean of its points, which two halves of a circle
+    // between the same two nodes do not share.
+    let mean = |e: &Edge| {
+        let n = e.points.len() as f64;
+        Point::new(e.points.iter().map(|p| p.x).sum::<f64>() / n, e.points.iter().map(|p| p.y).sum::<f64>() / n)
+    };
+    let mut unique: Vec<GraphEdge> = Vec::with_capacity(graph.len());
+    for g in graph {
+        let key = (g.from.min(g.to), g.from.max(g.to));
+        let m = mean(&g.edge);
+        if unique.iter().any(|u| (u.from.min(u.to), u.from.max(u.to)) == key && mean(&u.edge).within_distance(m, epsilon)) {
+            report.duplicates += 1;
+        } else {
+            unique.push(g);
+        }
+    }
+    let mut graph = unique;
+
+    // 4. Heal: join dangling ends within HEAL_RADIUS, closest pair first.
+    let deg = degrees(&graph, nodes.points.len());
+    let dangling: Vec<usize> = (0..nodes.points.len()).filter(|&n| deg[n] == 1).collect();
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (i, &a) in dangling.iter().enumerate() {
+        for &b in &dangling[i + 1..] {
+            let gap = nodes.points[a].distance_to(nodes.points[b]);
+            if gap <= HEAL_RADIUS {
+                pairs.push((gap, a, b));
+            }
+        }
+    }
+    pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut joined = vec![false; nodes.points.len()];
+    for (gap, a, b) in pairs {
+        if joined[a] || joined[b] {
+            continue;
+        }
+        joined[a] = true;
+        joined[b] = true;
+        let layer = graph[0].edge.layer.clone();
+        graph.push(GraphEdge { from: a, to: b, edge: Edge::straight(vec![nodes.points[a], nodes.points[b]], layer) });
+        report.healed_gaps += 1;
+        report.widest_heal = report.widest_heal.max(gap);
+    }
+
+    // 5. Prune dead ends until none are left.
+    loop {
+        let deg = degrees(&graph, nodes.points.len());
+        let before = graph.len();
+        graph.retain(|g| deg[g.from] > 1 && deg[g.to] > 1);
+        if graph.len() == before {
+            break;
+        }
+        report.open_edges += before - graph.len();
+    }
+
+    // 6. Faces. Half-edge `2k` runs edge k forwards, `2k + 1` backwards.
+    let direction = |h: usize| {
+        let pts = &graph[h / 2].edge.points;
+        let (a, b) = if h % 2 == 0 { (pts[0], pts[1]) } else { (pts[pts.len() - 1], pts[pts.len() - 2]) };
+        (b.y - a.y).atan2(b.x - a.x)
+    };
+    let tail = |h: usize| if h % 2 == 0 { graph[h / 2].from } else { graph[h / 2].to };
+    let mut leaving: Vec<Vec<usize>> = vec![Vec::new(); nodes.points.len()];
+    for h in 0..graph.len() * 2 {
+        leaving[tail(h)].push(h);
+    }
+    for list in &mut leaving {
+        list.sort_by(|&x, &y| direction(x).total_cmp(&direction(y)));
+    }
+    // Arriving along `h`, leave by the edge next clockwise from the way back.
+    let next = |h: usize| {
+        let back = h ^ 1;
+        let list = &leaving[tail(back)];
+        let i = list.iter().position(|&x| x == back).expect("every half-edge leaves its own tail");
+        list[(i + list.len() - 1) % list.len()]
+    };
+
+    let mut seen = vec![false; graph.len() * 2];
+    for start in 0..graph.len() * 2 {
+        if seen[start] {
+            continue;
+        }
+        let mut walk: Option<Edge> = None;
+        let mut h = start;
+        while !seen[h] {
+            seen[h] = true;
+            let edge = &graph[h / 2].edge;
+            let oriented = if h % 2 == 0 { edge.clone() } else { edge.reversed() };
+            match walk.as_mut() {
+                None => walk = Some(oriented),
+                Some(w) => {
+                    // Skip the shared endpoint itself, keep the rest. The
+                    // walk's tail carries no bulge (nothing left it yet), and
+                    // the vertex being skipped is the one holding the bulge of
+                    // the segment about to be appended - so hand it over.
+                    if let Some(joint) = w.real.last_mut() {
+                        joint.bulge = oriented.real[0].bulge;
+                    }
+                    w.points.extend_from_slice(&oriented.points[1..]);
+                    w.real.extend_from_slice(&oriented.real[1..]);
+                }
+            }
+            h = next(h);
+        }
+        let Some(walk) = walk else { continue };
+        // Clockwise faces are the outside of a component. A sliver thinner
+        // than the join radius is two copies of one curve, not a part.
+        // `polygon_area` is negative for counter-clockwise, which bounded faces are.
+        let area = -polygon_area(&walk.points[..walk.points.len() - 1]);
+        let perimeter: f64 = walk.points.windows(2).map(|w| w[0].distance_to(w[1])).sum();
+        if area > epsilon * perimeter / 2.0 && walk.points.len() >= 4 {
+            rings.push(ring_from_walk(walk));
+        }
+    }
     rings
+}
+
+/// A walk that ends on its own start, as a ring. Drops the duplicated
+/// closing point - a `LayeredPolygon` never repeats its first vertex - from
+/// both representations, which end on the same vertex by construction.
+fn ring_from_walk(mut walk: Edge) -> LayeredPolygon {
+    walk.points.pop();
+    walk.real.pop();
+    let ring = LayeredPolygon::new(std::mem::take(&mut walk.points), walk.layer.clone(), None);
+    // Only worth carrying when it actually says something the tessellation
+    // doesn't. A ring of pure straight segments is already described exactly
+    // by its own points.
+    let curved = walk.real.iter().any(|v| v.bulge != 0.0);
+    LayeredPolygon { real_boundary: curved.then(|| std::mem::take(&mut walk.real)), ..ring }
 }
 
 /// `entities_to_polygons`, plus a second pass that chains whatever it
 /// rejected (loose `LINE`s, partial `ARC`s, open polylines) into closed
-/// rings. This is the function a whole-drawing caller wants;
-/// `entities_to_polygons` stays as-is for callers that only want the
-/// one-entity-one-profile conversion.
-///
-/// Two passes rather than one because they are genuinely different problems:
-/// the first is a pure per-entity map with no cross-entity state, the second
-/// is a graph walk over everything the first one couldn't use.
+/// rings. `import_drawing` is what a whole-drawing caller wants; this stays
+/// for callers that already hold the entities.
 pub fn entities_to_polygons_chained<'a>(entities: impl Iterator<Item = &'a Entity>, curve_tolerance: f64) -> Vec<LayeredPolygon> {
-    // Collected rather than taking `impl Iterator + Clone`: `Drawing::entities()`
-    // isn't `Clone`, and both passes need to see every entity.
     let entities: Vec<&Entity> = entities.collect();
+    profiles(&entities, curve_tolerance, &mut ImportReport::default())
+}
+
+/// Both passes, counting what neither could use.
+fn profiles(entities: &[&Entity], curve_tolerance: f64, report: &mut ImportReport) -> Vec<LayeredPolygon> {
     let mut polygons = Vec::new();
     let mut leftovers = Vec::new();
     for entity in entities {
-        match entity_to_polygon(entity, curve_tolerance) {
-            Some(polygon) => polygons.push(polygon),
-            None => leftovers.extend(entity_to_edge(entity, curve_tolerance)),
+        if let Some(polygon) = entity_to_polygon(entity, curve_tolerance) {
+            polygons.push(polygon);
+        } else if let Some(edge) = entity_to_edge(entity, curve_tolerance) {
+            leftovers.push(edge);
+        } else if let Some(kind) = unsupported_kind(&entity.specific) {
+            *report.unsupported.entry(kind).or_default() += 1;
         }
     }
-    polygons.extend(chain_edges(leftovers, curve_tolerance));
+    polygons.extend(chain_edges(leftovers, curve_tolerance, report));
     polygons
+}
+
+/// The name to report an entity under when nothing here could use it, or
+/// `None` when it is a kind this module reads (and only failed for being
+/// degenerate) or one that is annotation, never a profile.
+fn unsupported_kind(entity: &EntityType) -> Option<String> {
+    match entity {
+        EntityType::Line(_)
+        | EntityType::Arc(_)
+        | EntityType::Circle(_)
+        | EntityType::LwPolyline(_)
+        | EntityType::Spline(_)
+        | EntityType::Ellipse(_)
+        | EntityType::Text(_)
+        | EntityType::MText(_)
+        | EntityType::Insert(_) => None,
+        EntityType::Polyline(p) if p.is_3d_polyline() || p.is_3d_polygon_mesh() || p.is_polyface_mesh() => Some("3D POLYLINE".to_string()),
+        EntityType::Polyline(_) => None,
+        other => {
+            // ponytail: the variant's name off its Debug form - forty match
+            // arms for a log line is not worth it.
+            let debug = format!("{other:?}");
+            let name: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
+            const ANNOTATION: [&str; 11] = ["Dimension", "Viewport", "ModelPoint", "Leader", "Attribute", "Hatch", "Image", "Wipeout", "Tolerance", "Ray", "XLine"];
+            (!ANNOTATION.iter().any(|a| name.contains(a))).then(|| name.to_uppercase())
+        }
+    }
+}
+
+/// Millimetres per drawing unit for a `$INSUNITS` value, with the unit's
+/// symbol, or `None` for millimetres, unitless and the astronomical ones.
+fn mm_per_unit(units: dxf::enums::Units) -> Option<(f64, &'static str)> {
+    use dxf::enums::Units as U;
+    Some(match units {
+        U::Inches => (25.4, "in"),
+        U::Feet => (304.8, "ft"),
+        U::Miles => (1_609_344.0, "mi"),
+        U::Centimeters => (10.0, "cm"),
+        U::Meters => (1000.0, "m"),
+        U::Kilometers => (1e6, "km"),
+        U::Microinches => (2.54e-5, "µin"),
+        U::Mils => (0.0254, "mil"),
+        U::Yards => (914.4, "yd"),
+        U::Angstroms => (1e-7, "Å"),
+        U::Nanometers => (1e-6, "nm"),
+        U::Microns => (1e-3, "µm"),
+        U::Decimeters => (100.0, "dm"),
+        U::Decameters => (1e4, "dam"),
+        U::Hectometers => (1e5, "hm"),
+        U::USSurveyFeet => (1200.0 / 3937.0 * 1000.0, "US survey ft"),
+        U::USSurveyInch => (100.0 / 3937.0 * 1000.0, "US survey in"),
+        U::USSurveyYard => (3600.0 / 3937.0 * 1000.0, "US survey yd"),
+        U::USSurveyMile => (6_336_000.0 / 3937.0 * 1000.0, "US survey mi"),
+        _ => return None,
+    })
+}
+
+/// A ring equal to one already kept - the same outline drawn twice, which as
+/// a parent and its own hole would be a part with no material at all.
+/// Equal means every vertex of each lies within `tolerance` of the other's
+/// boundary, so two tessellations of one circle still match.
+fn drop_duplicate_rings(flat: Vec<LayeredPolygon>, tolerance: f64, report: &mut ImportReport) -> Vec<LayeredPolygon> {
+    let near = |p: &[Point], q: &[Point]| {
+        p.iter().all(|&v| (0..q.len()).any(|i| distance_to_segment(v, q[i], q[(i + 1) % q.len()]) <= tolerance))
+    };
+    let mut kept: Vec<(LayeredPolygon, crate::polygon::Bounds)> = Vec::with_capacity(flat.len());
+    for poly in flat {
+        let Some(b) = crate::polygon::get_polygon_bounds(&poly.points) else {
+            kept.push((poly, crate::polygon::Bounds { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }));
+            continue;
+        };
+        let same_box = |k: &crate::polygon::Bounds| {
+            (k.x - b.x).abs() <= tolerance && (k.y - b.y).abs() <= tolerance && (k.width - b.width).abs() <= tolerance && (k.height - b.height).abs() <= tolerance
+        };
+        if kept.iter().any(|(k, kb)| same_box(kb) && near(&poly.points, &k.points) && near(&k.points, &poly.points)) {
+            report.duplicates += 1;
+        } else {
+            kept.push((poly, b));
+        }
+    }
+    kept.into_iter().map(|(p, _)| p).collect()
+}
+
+/// Beyond this many millimetres from the origin, a drawing is moved back to
+/// it. Survey/site drawings sit millions of mm out; f64 keeps up with that,
+/// but rotating a shape about the origin out there (orientation
+/// normalisation, the nest's own rotations) does not.
+const FAR_FROM_ORIGIN: f64 = 1e6;
+
+/// Moves the whole drawing, together, so its lower-left corner is at the
+/// origin - only when it is `FAR_FROM_ORIGIN`. Relative positions are kept,
+/// and a whole-millimetre shift keeps the subtraction exact.
+fn recentre_if_far(tree: Vec<LayeredPolygon>) -> Vec<LayeredPolygon> {
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    for p in tree.iter().flat_map(|r| r.points.iter()) {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+    }
+    if !min_x.is_finite() || min_x.abs().max(min_y.abs()) <= FAR_FROM_ORIGIN {
+        return tree;
+    }
+    let (dx, dy) = (-min_x.round(), -min_y.round());
+    tree.iter().map(|r| shift_layered_polygon(r, dx, dy)).collect()
+}
+
+/// The whole DXF import: blocks expanded, hidden geometry left out, units
+/// converted to millimetres (when `read_units`), profiles found and chained,
+/// duplicates dropped, holes nested, texts attached - plus a report of
+/// everything that was left out or changed on the way.
+pub fn import_drawing(drawing: &Drawing, curve_tolerance: f64, read_units: bool) -> (Vec<LayeredPolygon>, ImportReport) {
+    let mut report = ImportReport::default();
+    let mut root = Affine::IDENTITY;
+    if let Some((k, symbol)) = read_units.then(|| mm_per_unit(drawing.header.default_drawing_units)).flatten() {
+        root = Affine::scale(k);
+        report.converted_from = Some(symbol);
+    }
+    // `expand` first: a block reference carries only a block *name*, and
+    // block bodies aren't in `drawing.entities()` at all, so anything drawn
+    // inside a block is invisible to every pass below until it's been
+    // expanded into real model-space geometry.
+    let entities = expand(drawing, curve_tolerance, root, &mut report);
+    let refs: Vec<&Entity> = entities.iter().collect();
+    let flat = profiles(&refs, curve_tolerance, &mut report);
+    let flat = drop_duplicate_rings(flat, 2.0 * curve_tolerance, &mut report);
+    let texts = entities_to_texts(entities.iter());
+    let mut tree = build_polygon_tree(flat);
+    attach_texts(&mut tree, texts);
+    (recentre_if_far(tree), report)
 }
 
 /// A 2x3 affine transform, just enough for `INSERT` expansion.
@@ -852,6 +1330,34 @@ struct Affine {
 
 impl Affine {
     const IDENTITY: Affine = Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+    /// An entity's object coordinate system when its extrusion is `(0,0,-1)`:
+    /// DXF's arbitrary-axis rule gives OCS x = world -x, OCS y = world y. A
+    /// part saved from the back (SolidWorks/Fusion flat patterns) is this.
+    const MIRROR_X: Affine = Affine { a: -1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+
+    fn scale(k: f64) -> Affine {
+        Affine { a: k, d: k, ..Affine::IDENTITY }
+    }
+
+    /// Negative when the transform mirrors: arcs then sweep the other way and
+    /// every bulge changes sign.
+    fn det(self) -> f64 {
+        self.a * self.d - self.b * self.c
+    }
+
+    /// The most this transform stretches any length - what a tolerance in
+    /// output units has to be divided by to hold in input units.
+    fn max_scale(self) -> f64 {
+        self.a.hypot(self.b).max(self.c.hypot(self.d))
+    }
+
+    /// Where a direction at `degrees` points after the linear part of `self`.
+    /// Covers rotation and mirroring alike, which a summed rotation angle
+    /// cannot: a mirror reflects an angle, it does not add to it.
+    fn angle_deg(self, degrees: f64) -> f64 {
+        let (s, c) = degrees.to_radians().sin_cos();
+        (self.b * c + self.d * s).atan2(self.a * c + self.c * s).to_degrees()
+    }
 
     /// `self` applied after `inner` - i.e. `self * inner`.
     fn then(self, inner: Affine) -> Affine {
@@ -876,15 +1382,15 @@ impl Affine {
     fn uniform_scale(self) -> Option<f64> {
         let sx = self.a.hypot(self.b);
         let sy = self.c.hypot(self.d);
-        if (sx - sy).abs() < 1e-9 {
+        // Equal column lengths are not enough: a rotate-stretch-rotate chain
+        // of nested INSERTs can shear while keeping them equal, and a sheared
+        // circle is an ellipse all the same.
+        let orthogonal = (self.a * self.c + self.b * self.d).abs() < 1e-9 * sx * sy;
+        if (sx - sy).abs() < 1e-9 && orthogonal {
             Some(sx)
         } else {
             None
         }
-    }
-
-    fn rotation_deg(self) -> f64 {
-        self.b.atan2(self.a).to_degrees()
     }
 }
 
@@ -897,15 +1403,17 @@ const MAX_INSERT_DEPTH: usize = 8;
 /// Only the entity kinds this module actually consumes are transformed;
 /// anything else is passed through untouched so it gets dropped downstream
 /// exactly as it would have been anyway.
-fn transform_entity(entity: &Entity, xf: Affine, insert_layer: &str, curve_tolerance: f64) -> Entity {
+///
+/// `ELLIPSE` and `SPLINE` leave as LWPOLYLINEs: they are tessellated here, in
+/// their own units, and the points transformed. That is exact for any affine
+/// `xf` (mirror, shear, unit scale) where transforming the curve's own
+/// parameters is not, and it means nothing downstream needs an arm for them.
+fn transform_entity(entity: &Entity, xf: Affine, curve_tolerance: f64) -> Entity {
     let mut out = entity.clone();
-    // DXF's layer-0 inheritance rule: geometry drawn on layer "0" inside a
-    // block takes the layer of the INSERT that placed it, rather than staying
-    // on "0". Anything drawn on a named layer keeps that layer. Getting this
-    // wrong silently moves a block's cut lines onto the wrong operation.
-    if out.common.layer == "0" {
-        out.common.layer = insert_layer.to_string();
-    }
+    let flip = xf.det() < 0.0;
+    // A curve tessellated *before* `xf` stretches with it, so its budget has
+    // to shrink by the same factor to still hold in output units.
+    let local_tol = curve_tolerance / xf.max_scale().max(1e-12);
 
     out.specific = match &entity.specific {
         EntityType::Line(line) => {
@@ -914,12 +1422,16 @@ fn transform_entity(entity: &Entity, xf: Affine, insert_layer: &str, curve_toler
             l.p2 = xf.apply(line.p2.clone());
             EntityType::Line(l)
         }
+        // A bulge is signed by turning direction, which a mirror reverses.
         EntityType::LwPolyline(poly) => {
             let mut p = poly.clone();
             for v in &mut p.vertices {
                 let t = xf.apply(DxfPoint::new(v.x, v.y, 0.0));
                 v.x = t.x;
                 v.y = t.y;
+                if flip {
+                    v.bulge = -v.bulge;
+                }
             }
             EntityType::LwPolyline(p)
         }
@@ -927,6 +1439,9 @@ fn transform_entity(entity: &Entity, xf: Affine, insert_layer: &str, curve_toler
             let mut p = poly.clone();
             for v in p.vertices_mut() {
                 v.location = xf.apply(v.location.clone());
+                if flip {
+                    v.bulge = -v.bulge;
+                }
             }
             EntityType::Polyline(p)
         }
@@ -941,37 +1456,58 @@ fn transform_entity(entity: &Entity, xf: Affine, insert_layer: &str, curve_toler
             // emit a wrong circle, tessellate it into an LWPOLYLINE and
             // transform the points - the shape stays right, it just loses its
             // `is_circle` fast-path metadata.
-            None => tessellated_as_polyline(&tessellate_circle(circle.center.x, circle.center.y, circle.radius, curve_tolerance), xf, true),
+            None => tessellated_as_polyline(&tessellate_circle(circle.center.x, circle.center.y, circle.radius, local_tol), xf, true),
         },
         EntityType::Arc(arc) => match xf.uniform_scale() {
             Some(scale) => {
                 let mut a = arc.clone();
                 a.center = xf.apply(arc.center.clone());
                 a.radius = arc.radius * scale;
-                a.start_angle = arc.start_angle + xf.rotation_deg();
-                a.end_angle = arc.end_angle + xf.rotation_deg();
+                // An arc always sweeps counter-clockwise from start to end. A
+                // mirror turns that sweep clockwise, so the reflected *end* is
+                // where the counter-clockwise sweep now begins.
+                let (s, e) = (xf.angle_deg(arc.start_angle), xf.angle_deg(arc.end_angle));
+                (a.start_angle, a.end_angle) = if flip { (e, s) } else { (s, e) };
                 EntityType::Arc(a)
             }
             None => {
                 let pts = if arc_is_full_circle(arc) {
-                    tessellate_circle(arc.center.x, arc.center.y, arc.radius, curve_tolerance)
+                    tessellate_circle(arc.center.x, arc.center.y, arc.radius, local_tol)
                 } else {
-                    arc_to_points(arc, curve_tolerance)
+                    arc_to_points(arc, local_tol)
                 };
                 tessellated_as_polyline(&pts, xf, arc_is_full_circle(arc))
             }
         },
+        EntityType::Ellipse(ellipse) => {
+            let (pts, full) = tessellate_ellipse(ellipse, local_tol);
+            if pts.len() < 2 {
+                return out;
+            }
+            tessellated_as_polyline(&pts, xf, full)
+        }
+        EntityType::Spline(spline) => {
+            let mut pts = tessellate_spline(spline, local_tol);
+            let closed = spline_is_closed(spline, &pts);
+            if closed && matches!((pts.first(), pts.last()), (Some(a), Some(b)) if pts.len() > 1 && a.within_distance(*b, 1e-6)) {
+                pts.pop();
+            }
+            if pts.len() < 2 {
+                return out;
+            }
+            tessellated_as_polyline(&pts, xf, closed)
+        }
         EntityType::Text(text) => {
             let mut t = text.clone();
             t.location = xf.apply(text.location.clone());
-            t.rotation += xf.rotation_deg();
+            t.rotation = xf.angle_deg(text.rotation);
             t.text_height *= xf.uniform_scale().unwrap_or(1.0);
             EntityType::Text(t)
         }
         EntityType::MText(text) => {
             let mut t = text.clone();
             t.insertion_point = xf.apply(text.insertion_point.clone());
-            t.rotation_angle += xf.rotation_deg().to_radians();
+            t.rotation_angle = xf.angle_deg(text.rotation_angle.to_degrees()).to_radians();
             t.initial_text_height *= xf.uniform_scale().unwrap_or(1.0);
             EntityType::MText(t)
         }
@@ -997,6 +1533,38 @@ fn tessellated_as_polyline(points: &[Point], xf: Affine, closed: bool) -> Entity
     EntityType::LwPolyline(poly)
 }
 
+/// Whether an entity's own coordinates are mirrored (`Some(true)`), already
+/// world XY (`Some(false)`), or drawn in a tilted plane (`None`).
+///
+/// CIRCLE, ARC, (LW)POLYLINE, TEXT and INSERT store their geometry in an
+/// object coordinate system set by their extrusion vector; LINE, SPLINE and
+/// ELLIPSE are always in world coordinates. Only `(0,0,+-1)` lies in the XY
+/// plane - anything else is a 3D drawing, and flattening it onto XY would
+/// invent a shape the drawing does not contain.
+fn ocs_mirrored(entity: &EntityType) -> Option<bool> {
+    let n = match entity {
+        EntityType::Circle(c) => &c.normal,
+        EntityType::Arc(a) => &a.normal,
+        EntityType::LwPolyline(p) => &p.extrusion_direction,
+        EntityType::Polyline(p) => &p.normal,
+        EntityType::Text(t) => &t.normal,
+        EntityType::Insert(i) => &i.extrusion_direction,
+        // World coordinates, but its parameter runs around its normal, so a
+        // tilted one is still not a planar profile. A -Z one is handled by
+        // `tessellate_ellipse`.
+        EntityType::Ellipse(e) => &e.normal,
+        _ => return Some(false),
+    };
+    let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+    if len < 1e-12 {
+        return Some(false); // no extrusion written: the default, +Z
+    }
+    if n.x.abs() > 1e-6 * len || n.y.abs() > 1e-6 * len {
+        return None;
+    }
+    Some(n.z < 0.0 && !matches!(entity, EntityType::Ellipse(_)))
+}
+
 /// Expands every `INSERT` in a drawing's model space into the block's own
 /// entities, transformed into place. Model-space entities that aren't
 /// `INSERT`s pass through unchanged.
@@ -1007,52 +1575,100 @@ fn tessellated_as_polyline(points: &[Point], xf: Affine, closed: bool) -> Entity
 ///
 /// Handles MINSERT (the `column_count` x `row_count` array form) by emitting
 /// one transformed copy per cell, and nested INSERTs by recursing, capped at
-/// `MAX_INSERT_DEPTH`.
+/// `MAX_INSERT_DEPTH`. Also where everything that never reaches a cutter is
+/// left out - see `Expander::visit`.
 pub fn expand_inserts(drawing: &Drawing, curve_tolerance: f64) -> Vec<Entity> {
-    let mut out = Vec::new();
-    for entity in drawing.entities() {
-        expand_entity(drawing, entity, Affine::IDENTITY, None, 0, curve_tolerance, &mut out);
-    }
-    out
+    expand(drawing, curve_tolerance, Affine::IDENTITY, &mut ImportReport::default())
 }
 
-fn expand_entity(drawing: &Drawing, entity: &Entity, xf: Affine, insert_layer: Option<&str>, depth: usize, curve_tolerance: f64, out: &mut Vec<Entity>) {
-    let EntityType::Insert(insert) = &entity.specific else {
-        // Plain geometry. At depth 0 with the identity transform this is a
-        // clone-only no-op, which is what keeps a drawing with no blocks in it
-        // behaving exactly as it did before this pass existed.
-        out.push(transform_entity(entity, xf, insert_layer.unwrap_or(&entity.common.layer), curve_tolerance));
-        return;
-    };
-
-    if depth >= MAX_INSERT_DEPTH {
-        return; // cyclic or absurdly nested blocks - drop rather than hang
+fn expand(drawing: &Drawing, curve_tolerance: f64, root: Affine, report: &mut ImportReport) -> Vec<Entity> {
+    let off = drawing.layers().filter(|l| !l.is_layer_on).map(|l| l.name.trim().to_ascii_uppercase()).collect();
+    let mut expander = Expander { drawing, curve_tolerance, off, out: Vec::new(), report };
+    for entity in drawing.entities() {
+        expander.visit(entity, root, None, 0);
     }
-    let Some(block) = drawing.blocks().find(|b| b.name == insert.name) else {
-        return; // dangling block reference: nothing to draw
-    };
+    expander.out
+}
 
-    let (sx, sy) = (insert.x_scale_factor, insert.y_scale_factor);
-    let (sin, cos) = insert.rotation.to_radians().sin_cos();
-    // Column/row spacing is measured in the INSERT's own rotated frame, same
-    // as AutoCAD's MINSERT.
-    for col in 0..insert.column_count.max(1) {
-        for row in 0..insert.row_count.max(1) {
-            let ox = insert.column_spacing * col as f64;
-            let oy = insert.row_spacing * row as f64;
-            // base_point removal, then scale, then rotate, then place.
-            let local = Affine {
-                a: cos * sx,
-                b: sin * sx,
-                c: -sin * sy,
-                d: cos * sy,
-                e: insert.location.x + cos * ox - sin * oy - (cos * sx * block.base_point.x - sin * sy * block.base_point.y),
-                f: insert.location.y + sin * ox + cos * oy - (sin * sx * block.base_point.x + cos * sy * block.base_point.y),
-            };
-            let combined = xf.then(local);
-            let layer = insert_layer.unwrap_or(&entity.common.layer);
-            for inner in &block.entities {
-                expand_entity(drawing, inner, combined, Some(layer), depth + 1, curve_tolerance, out);
+struct Expander<'a> {
+    drawing: &'a Drawing,
+    curve_tolerance: f64,
+    /// Layers switched off, upper-cased - DXF layer names are case-insensitive.
+    off: Vec<String>,
+    out: Vec<Entity>,
+    report: &'a mut ImportReport,
+}
+
+impl Expander<'_> {
+    fn visit(&mut self, entity: &Entity, xf: Affine, insert_layer: Option<&str>, depth: usize) {
+        // DXF's layer-0 inheritance rule: geometry drawn on layer "0" inside a
+        // block takes the layer of the INSERT that placed it. Anything drawn
+        // on a named layer keeps that layer. Getting this wrong silently moves
+        // a block's cut lines onto the wrong operation. Trimmed, because a
+        // stray trailing space is never part of what the user meant.
+        let own = entity.common.layer.trim();
+        let layer = match insert_layer {
+            Some(parent) if own == "0" => parent,
+            _ => own,
+        }
+        .to_string();
+
+        // Never reaches the cutter, so never a part: the title block and
+        // viewports of paper space, hidden entities, layers switched off, and
+        // DEFPOINTS (AutoCAD's never-plotted construction layer). A paper
+        // space frame left in swallows every real part as one of its holes.
+        let upper = layer.to_ascii_uppercase();
+        if (depth == 0 && entity.common.is_in_paper_space) || !entity.common.is_visible || upper == "DEFPOINTS" || self.off.contains(&upper) {
+            self.report.hidden += 1;
+            return;
+        }
+        let Some(mirrored) = ocs_mirrored(&entity.specific) else {
+            self.report.tilted += 1;
+            return;
+        };
+        // The entity's own coordinates are in its OCS; take them to world
+        // first, then through whatever placed it.
+        let xf = if mirrored { xf.then(Affine::MIRROR_X) } else { xf };
+
+        let EntityType::Insert(insert) = &entity.specific else {
+            // Plain geometry. At depth 0 with the identity transform this is a
+            // clone-only no-op, which is what keeps a drawing with no blocks in
+            // it behaving exactly as it did before this pass existed.
+            let mut out = transform_entity(entity, xf, self.curve_tolerance);
+            out.common.layer = layer;
+            self.out.push(out);
+            return;
+        };
+
+        if depth >= MAX_INSERT_DEPTH {
+            return; // cyclic or absurdly nested blocks - drop rather than hang
+        }
+        let drawing = self.drawing;
+        let Some(block) = drawing.blocks().find(|b| b.name == insert.name) else {
+            return; // dangling block reference: nothing to draw
+        };
+
+        let (sx, sy) = (insert.x_scale_factor, insert.y_scale_factor);
+        let (sin, cos) = insert.rotation.to_radians().sin_cos();
+        // Column/row spacing is measured in the INSERT's own rotated frame, same
+        // as AutoCAD's MINSERT.
+        for col in 0..insert.column_count.max(1) {
+            for row in 0..insert.row_count.max(1) {
+                let ox = insert.column_spacing * col as f64;
+                let oy = insert.row_spacing * row as f64;
+                // base_point removal, then scale, then rotate, then place.
+                let local = Affine {
+                    a: cos * sx,
+                    b: sin * sx,
+                    c: -sin * sy,
+                    d: cos * sy,
+                    e: insert.location.x + cos * ox - sin * oy - (cos * sx * block.base_point.x - sin * sy * block.base_point.y),
+                    f: insert.location.y + sin * ox + cos * oy - (sin * sx * block.base_point.x + cos * sy * block.base_point.y),
+                };
+                let combined = xf.then(local);
+                for inner in &block.entities {
+                    self.visit(inner, combined, Some(&layer), depth + 1);
+                }
             }
         }
     }
@@ -1891,19 +2507,57 @@ mod tests {
 
     #[test]
     fn endpoints_within_the_join_radius_chain_but_a_real_gap_does_not() {
+        // The top edge stops `gap` short of the top-left corner.
         let nearly = |gap: f64| {
             vec![
                 line("0", (0.0, 0.0), (10.0, 0.0)),
                 line("0", (10.0, 0.0), (10.0, 10.0)),
-                line("0", (10.0, 10.0), (0.0, 10.0)),
-                line("0", (0.0, 10.0 + gap), (0.0, 0.0)),
+                line("0", (10.0, 10.0), (gap, 10.0)),
+                line("0", (0.0, 10.0), (0.0, 0.0)),
             ]
         };
         // Sloppy CAD endpoints well inside the tolerance still close.
         assert_eq!(entities_to_polygons_chained(nearly(0.05).iter(), 0.1).len(), 1);
+        // So does a drafting slip under HEAL_RADIUS - reported, see
+        // `small_gaps_are_healed_and_reported`.
+        assert_eq!(entities_to_polygons_chained(nearly(0.5).iter(), 0.1).len(), 1);
         // A genuine gap does not - and the open chain is dropped, not
         // fabricated into a ring.
         assert!(entities_to_polygons_chained(nearly(5.0).iter(), 0.1).is_empty());
+    }
+
+    #[test]
+    fn a_line_overshooting_a_corner_still_closes_the_square() {
+        // The left edge runs 5 past the top-left corner: the square is closed
+        // by what is drawn, and the overshoot is a dead end that is pruned.
+        let entities = vec![
+            line("0", (0.0, 0.0), (10.0, 0.0)),
+            line("0", (10.0, 0.0), (10.0, 10.0)),
+            line("0", (10.0, 10.0), (0.0, 10.0)),
+            line("0", (0.0, 15.0), (0.0, 0.0)),
+        ];
+        let mut report = ImportReport::default();
+        let refs: Vec<&Entity> = entities.iter().collect();
+        let rings = profiles(&refs, 0.1, &mut report);
+        assert_eq!(rings.len(), 1);
+        assert!((polygon_area(&rings[0].points).abs() - 100.0).abs() < 1e-9);
+        assert_eq!(report.open_edges, 1, "the 5mm overshoot");
+    }
+
+    #[test]
+    fn small_gaps_are_healed_and_reported() {
+        let entities = vec![
+            line("0", (0.0, 0.0), (10.0, 0.0)),
+            line("0", (10.0, 0.0), (10.0, 10.0)),
+            line("0", (10.0, 10.0), (0.4, 10.0)),
+            line("0", (0.0, 10.0), (0.0, 0.0)),
+        ];
+        let mut report = ImportReport::default();
+        let refs: Vec<&Entity> = entities.iter().collect();
+        assert_eq!(profiles(&refs, 0.1, &mut report).len(), 1);
+        assert_eq!(report.healed_gaps, 1);
+        assert!((report.widest_heal - 0.4).abs() < 1e-9);
+        assert!(!report.is_clean());
     }
 
     #[test]

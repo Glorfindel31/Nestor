@@ -194,6 +194,10 @@ fn settings_menu(app: &mut App, ctx: &egui::Context) {
             ui.checkbox(&mut app.prefs.project_geometry, RichText::new(label).color(theme::TEXT())).on_hover_text(tooltip);
 
             ui.separator();
+            let (label, tooltip) = (app.t("dxf_read_units"), app.t("dxf_read_units_hint"));
+            ui.checkbox(&mut app.prefs.dxf_read_units, RichText::new(label).color(theme::TEXT())).on_hover_text(tooltip);
+
+            ui.separator();
             ui.label(RichText::new(app.t("currency_label")).color(theme::DIM()));
             ui.add(egui::TextEdit::singleline(&mut app.prefs.currency).char_limit(8).desired_width(120.0)).on_hover_text(app.t("currency_tooltip"));
         });

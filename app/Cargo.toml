@@ -42,6 +42,9 @@ dirs = "6"
 geometry = { path = "../crates/geometry" }
 nesting = { path = "../crates/nesting" }
 dxf = "0.6"
+# Already in the tree via `dxf`; named directly to honour a pre-2007 DXF's
+# $DWGCODEPAGE, which the dxf crate itself ignores (`commands::code_page_encoding`).
+encoding_rs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1"

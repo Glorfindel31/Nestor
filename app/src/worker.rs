@@ -77,7 +77,9 @@ pub enum Msg {
     /// `path`/`svg_unit` are what a project file records so a later reload
     /// can pick up the current version of the drawing - see
     /// `dto::ShapeSource`.
-    Imported { file: String, path: std::path::PathBuf, svg_unit: Option<String>, shapes: Vec<PolygonDto>, size_guessed: bool },
+    /// `report` says what a DXF import left out or changed. Always the
+    /// default for SVG, which has no equivalent.
+    Imported { file: String, path: std::path::PathBuf, svg_unit: Option<String>, shapes: Vec<PolygonDto>, size_guessed: bool, report: geometry::dxf_import::ImportReport },
     ImportFailed { file: String, error: String },
     ImportBatchDone { ok: usize, failed: usize },
 
@@ -218,7 +220,7 @@ impl Worker {
     /// Imports a batch sequentially, one message per file. A file that fails
     /// to parse is reported and skipped, not fatal to the batch - one bad
     /// DXF in a drop of thirty should not lose the other twenty-nine.
-    pub fn import(&self, paths: Vec<std::path::PathBuf>, tolerance: f64, svg_unit: Option<String>) {
+    pub fn import(&self, paths: Vec<std::path::PathBuf>, tolerance: f64, svg_unit: Option<String>, read_dxf_units: bool) {
         self.spawn(|_| Some(Msg::ImportBatchDone { ok: 0, failed: 1 }), move |emit| {
             let (mut ok, mut failed) = (0, 0);
             for path in paths {
@@ -229,16 +231,16 @@ impl Worker {
                 // reported like any other bad file instead of ending the batch.
                 let result = std::panic::catch_unwind(|| {
                     if is_svg {
-                        commands::import_svg(&p, tolerance, svg_unit.as_deref())
+                        commands::import_svg(&p, tolerance, svg_unit.as_deref()).map(|(shapes, size_guessed)| (shapes, size_guessed, Default::default()))
                     } else {
-                        commands::import_dxf(&p, tolerance).map(|shapes| (shapes, false))
+                        commands::import_dxf_with_report(&p, tolerance, read_dxf_units).map(|(shapes, report)| (shapes, false, report))
                     }
                 })
                 .unwrap_or_else(|payload| Err(format!("internal error: {}", panic_text(&*payload))));
                 match result {
-                    Ok((shapes, size_guessed)) => {
+                    Ok((shapes, size_guessed, report)) => {
                         ok += 1;
-                        emit.send(Msg::Imported { file: name, path, svg_unit: svg_unit.clone(), shapes, size_guessed });
+                        emit.send(Msg::Imported { file: name, path, svg_unit: svg_unit.clone(), shapes, size_guessed, report });
                     }
                     Err(error) => {
                         failed += 1;
@@ -368,11 +370,11 @@ impl Worker {
     /// on the one job thread: the re-import is exactly what would freeze the
     /// window if the UI fed the paths back through the normal import path
     /// itself, and doing it here keeps the whole open in one message.
-    pub fn open_project(&self, path: std::path::PathBuf) {
+    pub fn open_project(&self, path: std::path::PathBuf, read_dxf_units: bool) {
         self.spawn(|e| Some(Msg::ProjectLoaded(Box::new(Err(e)))), move |emit| {
             let result = commands::load_project(&path.to_string_lossy()).map(|project: ProjectFile| {
                 let config = project.config.clone();
-                let (shapes, warnings) = commands::resolve_project(project);
+                let (shapes, warnings) = commands::resolve_project(project, read_dxf_units);
                 OpenedProject { config, shapes, warnings }
             });
             emit.send(Msg::ProjectLoaded(Box::new(result)));
